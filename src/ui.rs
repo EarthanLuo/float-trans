@@ -10,8 +10,8 @@ use std::mem::size_of;
 use std::thread;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
-    RECT, WPARAM,
+    CloseHandle, COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
@@ -191,6 +191,11 @@ impl Drop for AppState {
     fn drop(&mut self) {
         if self.tray_added {
             tray::remove_icon(self.hwnd.0 as isize);
+        }
+        if let Some(handle) = self._mutex.take() {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
         }
     }
 }
@@ -926,9 +931,12 @@ pub fn run(settings: Settings) -> Result<(), String> {
             .collect();
         let mutex = match CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) {
             Ok(handle) => handle,
-            Err(e) if e.code().0 == (0x8007_0000u32 | ERROR_ALREADY_EXISTS.0 as u32) as i32 => return Ok(()),
             Err(e) => return Err(format!("无法初始化单实例锁：{e}")),
         };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(mutex);
+            return Ok(());
+        }
         let hwnd = match create_popup(settings.clone(), false, Some(mutex)) {
             Ok(h) => h,
             Err(e) => {
