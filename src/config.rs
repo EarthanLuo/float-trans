@@ -10,7 +10,7 @@ pub struct Settings {
     pub target_lang: String,
     /// WinHTTP resolve/connect/send/receive timeout in milliseconds.
     pub timeout_ms: u32,
-    /// Optional proxy like "127.0.0.1:7897". Empty means use HTTPS_PROXY/HTTP_PROXY env or automatic proxy.
+    /// Optional proxy like "127.0.0.1:8000". Empty means use HTTPS_PROXY/HTTP_PROXY env or automatic proxy.
     pub proxy: String,
 }
 
