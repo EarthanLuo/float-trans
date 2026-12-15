@@ -1,6 +1,7 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, HICON, IDI_APPLICATION, IMAGE_FLAGS, LoadIconW, WM_APP,
@@ -14,6 +15,7 @@ const ICON: &[u8] = include_bytes!("../assets/icon.ico");
 /// Tray icon lifecycle and menu ids.
 pub const MENU_TRANSLATE: u32 = 1;
 pub const MENU_QUIT: u32 = 2;
+pub const MENU_SETTINGS: u32 = 3;
 
 unsafe fn load_icon() -> HICON {
     unsafe {
@@ -75,5 +77,25 @@ pub fn remove_icon(hwnd: isize) {
     };
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+pub fn update_tip(hwnd: isize, hotkey: &str) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: HWND(hwnd as *mut core::ffi::c_void),
+        uID: TRAY_ID,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    let tip: Vec<u16> = format!("划词翻译 · {hotkey}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    for (dst, src) in nid.szTip.iter_mut().zip(tip.iter()) {
+        *dst = *src;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }

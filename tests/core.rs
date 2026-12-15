@@ -1,4 +1,7 @@
-use float_trans::config::{load_settings, Settings};
+use float_trans::config::{
+    load_settings, normalize_proxy_input, parse_timeout_ms, save_settings, validate_target_lang,
+    Settings,
+};
 use float_trans::hotkey::parse_hotkey;
 use float_trans::translate::{
     google_url, lang_label, parse_google_response, resolve_target, translate_with,
@@ -126,6 +129,52 @@ fn malformed_config_names_path() {
     std::fs::write(&path, "{not json").unwrap();
     let err = load_settings(&path).unwrap_err();
     assert!(err.contains("config.json"));
+}
+
+#[test]
+fn validates_target_lang_and_timeout() {
+    assert_eq!(validate_target_lang(" auto ").unwrap(), "auto");
+    assert_eq!(validate_target_lang("zh-CN").unwrap(), "zh-CN");
+    assert!(validate_target_lang("zh CN").is_err());
+    assert!(validate_target_lang("").is_err());
+    assert_eq!(parse_timeout_ms(" 8000 ").unwrap(), 8000);
+    assert!(parse_timeout_ms("0").is_err());
+    assert!(parse_timeout_ms("600001").is_err());
+    assert!(parse_timeout_ms("abc").is_err());
+}
+
+#[test]
+fn proxy_input_accepts_port_only_and_host_port() {
+    assert_eq!(normalize_proxy_input("").unwrap(), "");
+    assert_eq!(normalize_proxy_input("8000").unwrap(), "127.0.0.1:8000");
+    assert_eq!(normalize_proxy_input("127.0.0.1:7897").unwrap(), "127.0.0.1:7897");
+    assert_eq!(
+        normalize_proxy_input("http://127.0.0.1:7897/").unwrap(),
+        "127.0.0.1:7897"
+    );
+}
+
+#[test]
+fn proxy_input_rejects_invalid_values() {
+    assert!(normalize_proxy_input("abc").is_err());
+    assert!(normalize_proxy_input("127.0.0.1:99999").is_err());
+    assert!(normalize_proxy_input("127.0.0.1:0").is_err());
+    assert!(normalize_proxy_input("host:").is_err());
+    assert!(normalize_proxy_input(":8000").is_err());
+}
+
+#[test]
+fn saves_settings_roundtrip() {
+    let dir = std::env::temp_dir().join("float-trans-test-save");
+    let path = dir.join("config.json");
+    let settings = Settings {
+        hotkey: "ctrl+alt+y".into(),
+        target_lang: "en".into(),
+        timeout_ms: 9000,
+        proxy: "127.0.0.1:8000".into(),
+    };
+    save_settings(&path, &settings).unwrap();
+    assert_eq!(load_settings(&path).unwrap(), settings);
 }
 
 #[test]

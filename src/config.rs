@@ -49,6 +49,10 @@ pub fn ensure_config_file(path: &Path, settings: &Settings) -> Result<(), String
     if path.exists() {
         return Ok(());
     }
+    save_settings(path, settings)
+}
+
+pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("无法创建配置目录 {}：{e}", parent.display()))?;
@@ -57,4 +61,72 @@ pub fn ensure_config_file(path: &Path, settings: &Settings) -> Result<(), String
         .map_err(|e| format!("无法序列化配置：{e}"))?;
     std::fs::write(path, json)
         .map_err(|e| format!("无法写入配置文件 {}：{e}", path.display()))
+}
+
+/// Accepts an empty value, a bare port such as `8000`, or `host:port`.
+/// A bare port expands to `127.0.0.1:<port>`.
+pub fn normalize_proxy_input(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let stripped = trimmed
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    if stripped.is_empty() {
+        return Ok(String::new());
+    }
+    if stripped.chars().all(|c| c.is_ascii_digit()) {
+        let port: u16 = stripped
+            .parse()
+            .map_err(|_| "代理端口无效：请填写 1 到 65535 之间的端口".to_string())?;
+        if port == 0 {
+            return Err("代理端口无效：请填写 1 到 65535 之间的端口".to_string());
+        }
+        return Ok(format!("127.0.0.1:{port}"));
+    }
+    let Some((host, port_text)) = stripped.rsplit_once(':') else {
+        return Err(
+            "代理格式无效：请填写端口（如 8000）或 host:port（如 127.0.0.1:8000）".to_string(),
+        );
+    };
+    if host.is_empty() || host.chars().any(char::is_whitespace) || port_text.is_empty() {
+        return Err(
+            "代理格式无效：请填写端口（如 8000）或 host:port（如 127.0.0.1:8000）".to_string(),
+        );
+    }
+    let port: u16 = port_text
+        .parse()
+        .map_err(|_| "代理端口无效：请填写 1 到 65535 之间的端口".to_string())?;
+    if port == 0 {
+        return Err("代理端口无效：请填写 1 到 65535 之间的端口".to_string());
+    }
+    Ok(format!("{host}:{port}"))
+}
+
+pub fn validate_target_lang(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("目标语言不能为空：请填写 auto、en 或 zh-CN".to_string());
+    }
+    if trimmed.len() > 16
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("目标语言格式无效：请填写 auto、en 或 zh-CN 等代码".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn parse_timeout_ms(raw: &str) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    let value: u32 = trimmed
+        .parse()
+        .map_err(|_| "超时时间需要是 1 到 600000 之间的整数（毫秒）".to_string())?;
+    if value == 0 || value > 600_000 {
+        return Err("超时时间需要是 1 到 600000 之间的整数（毫秒）".to_string());
+    }
+    Ok(value)
 }

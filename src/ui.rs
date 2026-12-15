@@ -2,8 +2,9 @@
 use crate::clipboard;
 use crate::config::Settings;
 use crate::hotkey::{self, HOTKEY_ID};
+use crate::settings;
 use crate::translate::{lang_label, translate, Translation};
-use crate::tray::{self, MENU_QUIT, MENU_TRANSLATE};
+use crate::tray::{self, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -641,12 +642,22 @@ unsafe fn show_tray_menu(hwnd: HWND) {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
+        let settings_text: Vec<u16> = "设置..."
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let quit_text: Vec<u16> = "退出".encode_utf16().chain(std::iter::once(0)).collect();
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             MENU_TRANSLATE as usize,
             PCWSTR(translate_text.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SETTINGS as usize,
+            PCWSTR(settings_text.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
@@ -718,6 +729,15 @@ unsafe extern "system" fn wndproc(
                 let cmd = (wparam.0 as u32) & 0xFFFF;
                 if cmd == MENU_TRANSLATE {
                     start_translation(None);
+                } else if cmd == MENU_SETTINGS {
+                    let raw = STATE.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .map(|st| st.hwnd.0 as usize)
+                    });
+                    if let Some(raw) = raw {
+                        settings::open(HWND(raw as *mut c_void));
+                    }
                 } else if cmd == MENU_QUIT {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -993,4 +1013,38 @@ pub fn preview(text: &str, settings: Settings, seconds: u32) -> Result<(), Strin
         cleanup_after_loop();
         Ok(())
     }
+}
+
+pub(crate) fn current_settings() -> Settings {
+    STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|st| st.settings.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn apply_settings(new_settings: Settings) -> Result<(), String> {
+    let (hwnd, old_settings) = STATE.with(|cell| {
+        let borrow = cell.borrow();
+        let st = borrow
+            .as_ref()
+            .ok_or_else(|| "应用尚未初始化".to_string())?;
+        Ok::<_, String>((st.hwnd, st.settings.clone()))
+    })?;
+    if new_settings.hotkey != old_settings.hotkey {
+        hotkey::unregister(hwnd);
+        if let Err(e) = hotkey::register(&new_settings.hotkey, hwnd) {
+            let _ = hotkey::register(&old_settings.hotkey, hwnd);
+            return Err(e);
+        }
+    }
+    crate::config::save_settings(&crate::config::default_config_path(), &new_settings)?;
+    STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            st.settings = new_settings.clone();
+        }
+    });
+    tray::update_tip(hwnd.0 as isize, &new_settings.hotkey);
+    Ok(())
 }

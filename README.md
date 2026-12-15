@@ -20,12 +20,12 @@ When you trigger a translation, the program copies the selected text, reads the 
 
 Tray icon actions:
 
-- Right-click the icon and choose **翻译选中文本** to translate the selected text, or **退出** to stop the program.
+- Right-click the icon and choose **翻译选中文本** to translate the selected text, **设置...** to open the settings window, or **退出** to stop the program.
 - Double-click the icon to translate the selected text.
 
 ## Configuration
 
-The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file and restart the program to apply changes.
+The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file and restart the program, or right-click the tray icon and choose **设置...** to change the settings in the settings window. The settings window saves to the same file and applies changes immediately.
 
 ```json
 {
@@ -41,9 +41,9 @@ The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file
 | `hotkey` | `ctrl+alt+q` | Global hotkey. Join modifiers `ctrl`, `alt`, `shift`, and `win` with `+`, then add one key: `a-z`, `0-9`, `f1-f12`, or `space`. |
 | `target_lang` | `auto` | Target language code such as `en` or `zh-CN`. `auto` translates Chinese to English and other languages to Chinese. |
 | `timeout_ms` | `8000` | Timeout for one translation request, in milliseconds. |
-| `proxy` | empty | Proxy address in `host:port` form. When empty, float-trans tries `HTTPS_PROXY`, `HTTP_PROXY`, and then the Windows system proxy. |
+| `proxy` | empty | Proxy address. Enter a port such as `8000` to use `127.0.0.1:8000`, or enter `host:port` such as `127.0.0.1:8000`. When empty, float-trans tries `HTTPS_PROXY`, `HTTP_PROXY`, and then the Windows system proxy. |
 
-If another program already owns the configured hotkey, startup shows a dialog with the config file path. Pick another `hotkey` value and restart.
+If another program already owns the configured hotkey, startup shows a dialog with the config file path. Pick another `hotkey` value and restart. A hotkey change in the settings window is registered immediately. When the new combination is already taken, the window shows an error and keeps the old hotkey.
 
 ## Requirements
 
