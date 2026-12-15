@@ -9,21 +9,23 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, CreateFontW, DeleteObject, GetSysColorBrush, HFONT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRect, BN_CLICKED, BS_DEFPUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    ES_AUTOHSCROLL, GetDlgItem, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HMENU,
-    IDC_ARROW, IsWindow, LoadCursorW, MB_ICONWARNING, MB_OK, MessageBoxW, RegisterClassW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SendMessageW, SetForegroundWindow,
-    ShowWindow, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WNDCLASS_STYLES,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_TOPMOST,
-    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    AdjustWindowRect, BN_CLICKED, BS_DEFPUSHBUTTON, CallWindowProcW, CB_ADDSTRING, CB_GETCURSEL,
+    CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL,
+    ES_READONLY, GWLP_WNDPROC, GetDlgItem, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
+    HMENU, IDC_ARROW, IsWindow, LoadCursorW, MB_ICONWARNING, MB_OK, MessageBoxW, RegisterClassW,
+    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_KEYUP,
+    WM_SETFONT, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WNDCLASS_STYLES, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "FloatTransSettings";
 const TITLE: &str = "划词翻译设置";
 const ID_EDIT_HOTKEY: i32 = 101;
-const ID_EDIT_TARGET: i32 = 102;
+const ID_COMBO_TARGET: i32 = 102;
 const ID_EDIT_TIMEOUT: i32 = 103;
 const ID_EDIT_PROXY: i32 = 104;
 const ID_BTN_SAVE: i32 = 111;
@@ -44,8 +46,15 @@ impl Drop for SettingsWindow {
     }
 }
 
+struct HotkeyCapture {
+    old_proc: isize,
+    hotkey: String,
+}
+
 thread_local! {
     static WINDOW: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
+    static CAPTURE: RefCell<Option<HotkeyCapture>> = const { RefCell::new(None) };
+    static COMBO_CODES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn px(v: i32, dpi: u32) -> i32 {
@@ -142,7 +151,47 @@ unsafe fn create_control(
     Ok(hwnd)
 }
 
-unsafe fn add_field(
+unsafe fn add_label_hint(
+    parent: HWND,
+    dpi: u32,
+    y: i32,
+    label: &str,
+    hint: &str,
+    fonts: &[HFONT; 2],
+) -> Result<(), String> {
+    let pad = px(20, dpi);
+    let content_w = px(440, dpi);
+    let style = WS_CHILD.0 | WS_VISIBLE.0;
+    create_control(
+        parent,
+        "STATIC",
+        label,
+        style,
+        0,
+        0,
+        pad,
+        y,
+        content_w,
+        px(18, dpi),
+        fonts[0],
+    )?;
+    create_control(
+        parent,
+        "STATIC",
+        hint,
+        style,
+        0,
+        0,
+        pad,
+        y + px(50, dpi),
+        content_w,
+        px(16, dpi),
+        fonts[1],
+    )?;
+    Ok(())
+}
+
+unsafe fn add_edit_field(
     parent: HWND,
     dpi: u32,
     y: i32,
@@ -152,52 +201,117 @@ unsafe fn add_field(
     hint: &str,
     fonts: &[HFONT; 2],
 ) -> Result<(), String> {
-    let pad = px(20, dpi);
-    let content_w = px(440, dpi);
-    let label_h = px(18, dpi);
-    let edit_h = px(26, dpi);
-    let hint_h = px(16, dpi);
-    let label_style = WS_CHILD.0 | WS_VISIBLE.0;
-    create_control(
-        parent,
-        "STATIC",
-        label,
-        label_style,
-        0,
-        0,
-        pad,
-        y,
-        content_w,
-        label_h,
-        fonts[0],
-    )?;
-    let edit_style = WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32;
+    add_label_hint(parent, dpi, y, label, hint, fonts)?;
+    let style = WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32;
     create_control(
         parent,
         "EDIT",
         value,
-        edit_style,
+        style,
         WS_EX_CLIENTEDGE.0,
         edit_id,
-        pad,
+        px(20, dpi),
         y + px(20, dpi),
-        content_w,
-        edit_h,
+        px(440, dpi),
+        px(26, dpi),
         fonts[0],
     )?;
+    Ok(())
+}
+
+unsafe fn add_hotkey_field(
+    parent: HWND,
+    dpi: u32,
+    y: i32,
+    value: &str,
+    hint: &str,
+    fonts: &[HFONT; 2],
+) -> Result<HWND, String> {
+    add_label_hint(parent, dpi, y, "快捷键", hint, fonts)?;
+    let style = WS_CHILD.0
+        | WS_VISIBLE.0
+        | WS_TABSTOP.0
+        | ES_AUTOHSCROLL as u32
+        | ES_READONLY as u32;
     create_control(
         parent,
-        "STATIC",
-        hint,
-        label_style,
+        "EDIT",
+        value,
+        style,
+        WS_EX_CLIENTEDGE.0,
+        ID_EDIT_HOTKEY,
+        px(20, dpi),
+        y + px(20, dpi),
+        px(440, dpi),
+        px(26, dpi),
+        fonts[0],
+    )
+}
+
+fn target_options(current: &str) -> Vec<(String, String)> {
+    let base = [
+        ("自动判断", "auto"),
+        ("中文", "zh-CN"),
+        ("English", "en"),
+        ("日本語", "ja"),
+        ("한국어", "ko"),
+        ("Français", "fr"),
+        ("Deutsch", "de"),
+        ("Español", "es"),
+        ("Русский", "ru"),
+    ];
+    let mut options: Vec<(String, String)> = base
+        .iter()
+        .map(|(name, code)| (format!("{name} ({code})"), code.to_string()))
+        .collect();
+    if !current.is_empty() && !options.iter().any(|(_, code)| code == current) {
+        options.push((format!("{current} ({current})"), current.to_string()));
+    }
+    options
+}
+
+unsafe fn add_combo_field(
+    parent: HWND,
+    dpi: u32,
+    y: i32,
+    label: &str,
+    current: &str,
+    hint: &str,
+    fonts: &[HFONT; 2],
+) -> Result<(), String> {
+    add_label_hint(parent, dpi, y, label, hint, fonts)?;
+    let options = target_options(current);
+    let style = WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32;
+    let combo = create_control(
+        parent,
+        "COMBOBOX",
+        "",
+        style,
         0,
-        0,
-        pad,
-        y + px(50, dpi),
-        content_w,
-        hint_h,
-        fonts[1],
+        ID_COMBO_TARGET,
+        px(20, dpi),
+        y + px(20, dpi),
+        px(440, dpi),
+        px(210, dpi),
+        fonts[0],
     )?;
+    for (item, _) in &options {
+        let text = wide(item);
+        SendMessageW(
+            combo,
+            CB_ADDSTRING,
+            WPARAM(0),
+            LPARAM(text.as_ptr() as isize),
+        );
+    }
+    let selected = options
+        .iter()
+        .position(|(_, code)| code == current)
+        .unwrap_or(0);
+    SendMessageW(combo, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+    COMBO_CODES.with(|cell| {
+        *cell.borrow_mut() = options.into_iter().map(|(_, code)| code).collect();
+    });
     Ok(())
 }
 
@@ -273,33 +387,39 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
         }
     };
     WINDOW.with(|cell| {
-        *cell.borrow_mut() = Some(SettingsWindow { hwnd, fonts: [regular, small] });
+        *cell.borrow_mut() = Some(SettingsWindow {
+            hwnd,
+            fonts: [regular, small],
+        });
+    });
+    CAPTURE.with(|cell| {
+        *cell.borrow_mut() = Some(HotkeyCapture {
+            old_proc: 0,
+            hotkey: settings.hotkey.clone(),
+        });
     });
 
     let result = (|| -> Result<(), String> {
         let start_y = px(16, dpi);
         let row_h = px(76, dpi);
-        add_field(
+        let hotkey_edit = add_hotkey_field(
             hwnd,
             dpi,
             start_y,
-            "快捷键",
-            ID_EDIT_HOTKEY,
             &settings.hotkey,
-            "组合键用 + 连接，例如 ctrl+alt+q、shift+f2",
+            "点击输入框后直接按下组合键（至少包含 Ctrl、Alt、Shift 或 Win）",
             &fonts,
         )?;
-        add_field(
+        add_combo_field(
             hwnd,
             dpi,
             start_y + row_h,
             "目标语言",
-            ID_EDIT_TARGET,
             &settings.target_lang,
-            "auto 自动判断，或填写 en、zh-CN 等语言代码",
+            "选择翻译的目标语言，auto 按原文自动切换中英文方向",
             &fonts,
         )?;
-        add_field(
+        add_edit_field(
             hwnd,
             dpi,
             start_y + row_h * 2,
@@ -309,7 +429,7 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
             "一次翻译请求的超时时间，例如 8000",
             &fonts,
         )?;
-        add_field(
+        add_edit_field(
             hwnd,
             dpi,
             start_y + row_h * 3,
@@ -319,6 +439,17 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
             "只填端口如 8000 等同 127.0.0.1:8000，也可填 host:port，留空用系统代理",
             &fonts,
         )?;
+
+        let old_proc = SetWindowLongPtrW(
+            hotkey_edit,
+            GWLP_WNDPROC,
+            hotkey_edit_proc as *const () as isize,
+        );
+        CAPTURE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.old_proc = old_proc;
+            }
+        });
 
         let btn_y = px(326, dpi);
         let btn_w = px(84, dpi);
@@ -382,18 +513,132 @@ fn show_error(hwnd: HWND, message: &str) {
     }
 }
 
+fn is_modifier_vk(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+unsafe fn modifier_state() -> (bool, bool, bool, bool) {
+    let down = |vk: i32| (GetKeyState(vk) as u16 & 0x8000) != 0;
+    (
+        down(0x11) || down(0xA2) || down(0xA3),
+        down(0x12) || down(0xA4) || down(0xA5),
+        down(0x10) || down(0xA0) || down(0xA1),
+        down(0x5B) || down(0x5C),
+    )
+}
+
+fn build_spec(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if alt {
+        parts.push("alt");
+    }
+    if shift {
+        parts.push("shift");
+    }
+    if win {
+        parts.push("win");
+    }
+    parts.push(key);
+    parts.join("+")
+}
+
+unsafe fn call_old_proc(
+    old_proc: isize,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if old_proc == 0 {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+        std::mem::transmute(old_proc);
+    CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn hotkey_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        let old_proc = CAPTURE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|state| state.old_proc)
+                .unwrap_or(0)
+        });
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let vk = (wparam.0 & 0xFFFF) as u32;
+                if is_modifier_vk(vk) {
+                    return LRESULT(0);
+                }
+                if vk == 0x09 || vk == 0x1B {
+                    return call_old_proc(old_proc, hwnd, msg, wparam, lparam);
+                }
+                let (ctrl, alt, shift, win) = modifier_state();
+                if !(ctrl || alt || shift || win) {
+                    return LRESULT(0);
+                }
+                if let Some(key) = hotkey::key_name(vk) {
+                    let spec = build_spec(ctrl, alt, shift, win, key);
+                    let text = wide(&spec);
+                    let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
+                    CAPTURE.with(|cell| {
+                        if let Some(state) = cell.borrow_mut().as_mut() {
+                            state.hotkey = spec;
+                        }
+                    });
+                }
+                LRESULT(0)
+            }
+            WM_CHAR | WM_SYSCHAR | WM_KEYUP | WM_SYSKEYUP => LRESULT(0),
+            _ => call_old_proc(old_proc, hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 unsafe fn handle_save(hwnd: HWND) {
-    let hotkey = get_text(hwnd, ID_EDIT_HOTKEY)
-        .trim()
-        .to_ascii_lowercase();
+    let hotkey = CAPTURE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|state| state.hotkey.trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    });
     if let Err(e) = hotkey::parse_hotkey(&hotkey) {
         show_error(hwnd, &e);
         return;
     }
-    let target_lang = match config::validate_target_lang(&get_text(hwnd, ID_EDIT_TARGET)) {
-        Ok(v) => v,
-        Err(e) => {
-            show_error(hwnd, &e);
+    let target_lang = match GetDlgItem(hwnd, ID_COMBO_TARGET) {
+        Ok(combo) => {
+            let selected = SendMessageW(combo, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+            let code = if selected >= 0 {
+                COMBO_CODES.with(|cell| cell.borrow().get(selected as usize).cloned())
+            } else {
+                None
+            };
+            match code {
+                Some(value) => match config::validate_target_lang(&value) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        show_error(hwnd, &e);
+                        return;
+                    }
+                },
+                None => {
+                    show_error(hwnd, "请选择目标语言");
+                    return;
+                }
+            }
+        }
+        Err(_) => {
+            show_error(hwnd, "请选择目标语言");
             return;
         }
     };
@@ -421,9 +666,7 @@ unsafe fn handle_save(hwnd: HWND) {
         Ok(()) => {
             let _ = DestroyWindow(hwnd);
         }
-        Err(e) => {
-            show_error(hwnd, &e);
-        }
+        Err(e) => show_error(hwnd, &e),
     }
 }
 
@@ -454,6 +697,12 @@ unsafe extern "system" fn settings_wndproc(
             WM_DESTROY => {
                 WINDOW.with(|cell| {
                     cell.borrow_mut().take();
+                });
+                CAPTURE.with(|cell| {
+                    cell.borrow_mut().take();
+                });
+                COMBO_CODES.with(|cell| {
+                    cell.borrow_mut().clear();
                 });
                 LRESULT(0)
             }

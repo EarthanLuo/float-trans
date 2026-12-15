@@ -2,7 +2,7 @@ use float_trans::config::{
     load_settings, normalize_proxy_input, parse_timeout_ms, save_settings, validate_target_lang,
     Settings,
 };
-use float_trans::hotkey::parse_hotkey;
+use float_trans::hotkey::{key_name, parse_hotkey};
 use float_trans::translate::{
     google_url, lang_label, parse_google_response, resolve_target, translate_with,
 };
@@ -99,6 +99,18 @@ fn parses_hotkey_spec() {
     assert_eq!(vk, b'T' as u32);
     assert!(parse_hotkey("ctrl+alt").is_err());
     assert!(parse_hotkey("ctrl+nope").is_err());
+}
+
+#[test]
+fn maps_virtual_keys_to_names() {
+    assert_eq!(key_name(0x41), Some("a"));
+    assert_eq!(key_name(0x5A), Some("z"));
+    assert_eq!(key_name(0x30), Some("0"));
+    assert_eq!(key_name(0x70), Some("f1"));
+    assert_eq!(key_name(0x7B), Some("f12"));
+    assert_eq!(key_name(0x20), Some("space"));
+    assert_eq!(key_name(0x1B), None);
+    assert_eq!(key_name(0x11), None);
 }
 
 #[test]

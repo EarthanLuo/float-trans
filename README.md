@@ -25,7 +25,7 @@ Tray icon actions:
 
 ## Configuration
 
-The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file and restart the program, or right-click the tray icon and choose **设置...** to change the settings in the settings window. The settings window saves to the same file and applies changes immediately.
+The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file and restart the program, or right-click the tray icon and choose **设置...** to change the settings in the settings window. The settings window saves to the same file and applies changes immediately. In the settings window, click the **快捷键** field and press a key combination to record the hotkey. Choose **目标语言** from the dropdown list, enter the timeout in milliseconds, and enter a proxy port such as `8000` or an address in `host:port` form.
 
 ```json
 {
@@ -38,8 +38,8 @@ The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `hotkey` | `ctrl+alt+q` | Global hotkey. Join modifiers `ctrl`, `alt`, `shift`, and `win` with `+`, then add one key: `a-z`, `0-9`, `f1-f12`, or `space`. |
-| `target_lang` | `auto` | Target language code such as `en` or `zh-CN`. `auto` translates Chinese to English and other languages to Chinese. |
+| `hotkey` | `ctrl+alt+q` | Global hotkey. Join modifiers `ctrl`, `alt`, `shift`, and `win` with `+`, then add one key: `a-z`, `0-9`, `f1-f12`, or `space`. The settings window records the combination from the keyboard. |
+| `target_lang` | `auto` | Target language code. The settings window offers a dropdown list with `auto`, `zh-CN`, `en`, `ja`, `ko`, `fr`, `de`, `es`, and `ru`. `auto` translates Chinese to English and other languages to Chinese. |
 | `timeout_ms` | `8000` | Timeout for one translation request, in milliseconds. |
 | `proxy` | empty | Proxy address. Enter a port such as `8000` to use `127.0.0.1:8000`, or enter `host:port` such as `127.0.0.1:8000`. When empty, float-trans tries `HTTPS_PROXY`, `HTTP_PROXY`, and then the Windows system proxy. |
 

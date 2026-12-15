@@ -40,18 +40,20 @@ pub fn parse_hotkey(spec: &str) -> Result<(u32, u32), String> {
 }
 
 fn parse_key(part: &str) -> Option<u32> {
+    if part == "space" {
+        return Some(0x20);
+    }
+    for digit in 0..10 {
+        if part == &digit.to_string() {
+            return Some(0x30 + digit);
+        }
+    }
     if part.len() == 1 {
         let ch = part.as_bytes()[0];
         if ch.is_ascii_lowercase() {
             return Some(ch.to_ascii_uppercase() as u32);
         }
-        if ch.is_ascii_digit() {
-            return Some(ch as u32);
-        }
         return None;
-    }
-    if part == "space" {
-        return Some(0x20);
     }
     if let Some(rest) = part.strip_prefix('f') {
         if let Ok(n) = rest.parse::<u32>() {
@@ -61,6 +63,25 @@ fn parse_key(part: &str) -> Option<u32> {
         }
     }
     None
+}
+
+/// Name of a virtual-key code accepted by `parse_hotkey`, or None when unsupported.
+pub fn key_name(vk: u32) -> Option<&'static str> {
+    const LETTERS: [&str; 26] = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p",
+        "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    ];
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    const FKEYS: [&str; 12] = [
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+    ];
+    match vk {
+        0x20 => Some("space"),
+        0x30..=0x39 => Some(DIGITS[(vk - 0x30) as usize]),
+        0x41..=0x5A => Some(LETTERS[(vk - 0x41) as usize]),
+        0x70..=0x7B => Some(FKEYS[(vk - 0x70) as usize]),
+        _ => None,
+    }
 }
 
 /// Register the hotkey on the current thread's message queue; returns Err when taken.
