@@ -79,5 +79,6 @@ Run these commands with `cargo run -- <flag>`.
 - `--demo`: run the translation pipeline with a mocked HTTP response. No network access, window, or clipboard access.
 - `--once "text"`: translate text, print the result to stdout, and exit.
 - `--preview "text" --seconds 4`: show the card with a live translation, then exit after the given number of seconds. This mode skips the single-instance check and tray icon.
+- `--quit`: ask the running instance to exit cleanly and remove its tray icon.
 
 Verification screenshots and local automation scripts stay in `verify/`, which is excluded from version control.

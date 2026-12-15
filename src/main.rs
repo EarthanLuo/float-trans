@@ -14,6 +14,25 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let config_path = default_config_path();
 
+    if args.iter().any(|a| a == "--quit") {
+        use float_trans::tray::MENU_QUIT;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_COMMAND};
+        use windows::core::PCWSTR;
+        unsafe {
+            let class: Vec<u16> = "FloatTransPopup\0".encode_utf16().collect();
+            if let Ok(hwnd) = FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) {
+                let _ = PostMessageW(
+                    hwnd,
+                    WM_COMMAND,
+                    WPARAM(MENU_QUIT as usize),
+                    LPARAM(0),
+                );
+            }
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--demo") {
         if let Err(e) = demo::run_demo() {
             eprintln!("demo failed: {e}");
