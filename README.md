@@ -79,6 +79,10 @@ Every push and pull request runs `cargo test --locked` and `cargo build --releas
 
 To publish a version, push a tag such as `v0.1.0`. The release workflow runs the tests, builds the executable, and attaches `float-trans.exe` to a new GitHub Release.
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ## Development flags
 
 Run these commands with `cargo run -- <flag>`.
