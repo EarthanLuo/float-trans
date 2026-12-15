@@ -22,6 +22,7 @@ Tray icon actions:
 
 - Right-click the icon and choose **翻译选中文本** to translate the selected text, **设置...** to open the settings window, or **退出** to stop the program.
 - Double-click the icon to translate the selected text.
+- Stop the program through **退出**, the tray icon, or `--quit` so the tray icon is removed cleanly. After an Explorer restart, float-trans adds its tray icon again.
 
 ## Configuration
 

@@ -8,6 +8,7 @@ use crate::tray::{self, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::OnceLock;
 use std::thread;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -30,7 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect, KillTimer, LoadCursorW,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
     HTCAPTION, HWND_TOPMOST, IDC_ARROW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
     SWP_NOACTIVATE, SW_HIDE, SW_SHOW, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND,
@@ -227,6 +228,14 @@ fn px(v: i32, dpi: u32) -> i32 {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
+}
+
+fn taskbar_created_message() -> u32 {
+    static MESSAGE_ID: OnceLock<u32> = OnceLock::new();
+    *MESSAGE_ID.get_or_init(|| {
+        let name = wide("TaskbarCreated");
+        unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
+    })
 }
 
 unsafe fn text_size(hdc: HDC, font: HFONT, text: &str, max_width: i32) -> (i32, i32) {
@@ -688,6 +697,24 @@ unsafe extern "system" fn wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
+        if msg == taskbar_created_message() {
+            let info = STATE.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .filter(|st| !st.preview_mode)
+                    .map(|st| (st.hwnd.0 as usize, st.settings.hotkey.clone()))
+            });
+            if let Some((raw, hotkey)) = info {
+                if tray::add_icon(raw as isize, &hotkey).is_ok() {
+                    STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            st.tray_added = true;
+                        }
+                    });
+                }
+            }
+            return LRESULT(0);
+        }
         match msg {
             WM_PAINT => {
                 STATE.with(|cell| {
