@@ -1,18 +1,31 @@
 # float-trans
 
-Select text in any Windows app, press `Ctrl+Alt+Q`, and a floating card near the cursor shows the translation. A native Win32 Rust app with no runtime install and a ~1.6 MB exe.
+Select text in any Windows application and press `Ctrl+Alt+Q`. A floating card near the cursor shows the original text and its translation. float-trans is a native Win32 program written in Rust. It needs no runtime and the release executable is about 1.6 MB.
 
-## Use
+## Usage
 
-- Select text in any application.
-- Press `Ctrl+Alt+Q`. The card appears near the cursor with the source text and translation.
-- `Esc`, the `×` button, or clicking elsewhere dismisses it. Drag the card to move it. `复制` copies the translation.
-- The tray icon menu has `翻译选中文本` and `退出`; double-clicking the tray icon also translates.
-- Direction is automatic: Chinese to English, other languages to Chinese.
+1. Start `float-trans.exe`. The program adds a notification area icon and registers the global hotkey. A second launch exits without starting another copy.
+2. Select text in any application.
+3. Press `Ctrl+Alt+Q`. The card appears near the pointer.
 
-## Config
+Chinese text translates to English. Other languages translate to Chinese.
 
-First run creates `%USERPROFILE%\.float-trans\config.json`:
+Controls on the card:
+
+- **复制** copies the translation to the clipboard.
+- Drag the card to move it.
+- `Esc` or **×** closes the card.
+
+When you trigger a translation, the program copies the selected text, reads the clipboard, and restores the previous text clipboard entry. If the selection cannot be copied, the program translates the current clipboard text instead. When both are empty, the card reports `未检测到选中文本`.
+
+Tray icon actions:
+
+- Right-click the icon and choose **翻译选中文本** to translate the selected text, or **退出** to stop the program.
+- Double-click the icon to translate the selected text.
+
+## Configuration
+
+The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file and restart the program to apply changes.
 
 ```json
 {
@@ -23,19 +36,48 @@ First run creates `%USERPROFILE%\.float-trans\config.json`:
 }
 ```
 
-- `hotkey`: modifiers `ctrl`, `alt`, `shift`, `win` plus one key `a-z`, `0-9`, `f1-f12`, or `space`. If the combination is already taken, startup shows an error and suggests editing this file.
-- `target_lang`: `auto`, or a code such as `en` or `zh-CN`.
-- `proxy`: `host:port`. Empty uses `HTTPS_PROXY` / `HTTP_PROXY`, then the Windows system proxy.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `hotkey` | `ctrl+alt+q` | Global hotkey. Join modifiers `ctrl`, `alt`, `shift`, and `win` with `+`, then add one key: `a-z`, `0-9`, `f1-f12`, or `space`. |
+| `target_lang` | `auto` | Target language code such as `en` or `zh-CN`. `auto` translates Chinese to English and other languages to Chinese. |
+| `timeout_ms` | `8000` | Timeout for one translation request, in milliseconds. |
+| `proxy` | empty | Proxy address in `host:port` form. When empty, float-trans tries `HTTPS_PROXY`, `HTTP_PROXY`, and then the Windows system proxy. |
+
+If another program already owns the configured hotkey, startup shows a dialog with the config file path. Pick another `hotkey` value and restart.
+
+## Requirements
+
+- Windows 10 version 1803 or later. float-trans uses the built-in `curl.exe` for HTTPS requests.
+- Rust toolchain with a working linker. The project is tested with the GNU toolchain:
+
+```sh
+rustup toolchain install stable-x86_64-pc-windows-gnu
+```
+
+- Network access to `translate.googleapis.com`. The free endpoint can return `翻译请求过于频繁` when rate limited.
 
 ## Build
-
-Requires the GNU Rust toolchain (`rustup toolchain install stable-x86_64-pc-windows-gnu`) and Windows 10 1803+ (`curl.exe` is used for HTTPS).
 
 ```sh
 cargo test
 cargo build --release
 ```
 
-The exe is `target/release/float-trans.exe`.
+The executable is `target\release\float-trans.exe`. Copy this file to run float-trans on another computer. `Cargo.lock` pins the dependency versions.
 
-Dev flags (`cargo run -- ...`): `--demo` (mocked pipeline), `--once "text"` (print translation), `--preview "text" --seconds 4` (show the card for a screenshot check).
+## Troubleshooting
+
+- `翻译请求过于频繁`: Google rate limited the free endpoint. Wait and try again.
+- `网络请求失败` or `翻译请求超时`: check the network connection. Set `proxy` in the config file when a system proxy is not detected.
+- Startup dialog about the hotkey: another program owns the combination. Choose a different `hotkey` in the config file.
+- No translation: select text first, or copy text to the clipboard before pressing the hotkey.
+
+## Development flags
+
+Run these commands with `cargo run -- <flag>`.
+
+- `--demo`: run the translation pipeline with a mocked HTTP response. No network access, window, or clipboard access.
+- `--once "text"`: translate text, print the result to stdout, and exit.
+- `--preview "text" --seconds 4`: show the card with a live translation, then exit after the given number of seconds. This mode skips the single-instance check and tray icon.
+
+Verification screenshots and local automation scripts stay in `verify/`, which is excluded from version control.
