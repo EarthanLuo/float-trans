@@ -1,0 +1,145 @@
+use float_trans::config::{load_settings, Settings};
+use float_trans::hotkey::parse_hotkey;
+use float_trans::translate::{
+    google_url, lang_label, parse_google_response, resolve_target, translate_with,
+};
+
+const MOCK_BODY: &str = r#"[[["你好，世界","Hello, world",null,null,10]],null,"en",null,null,null,1,[],[["en"],null,[1],["en"]]]"#;
+
+#[test]
+fn builds_google_url() {
+    let url = google_url("zh-CN");
+    assert!(url.starts_with("https://translate.googleapis.com/translate_a/single?"));
+    assert!(url.contains("tl=zh-CN"));
+    assert!(url.contains("client=gtx"));
+    assert!(url.contains("dt=t"));
+}
+
+#[test]
+fn auto_direction_switches_on_chinese() {
+    assert_eq!(resolve_target("zh-CN", "auto"), "en");
+    assert_eq!(resolve_target("zh-TW", "auto"), "en");
+    assert_eq!(resolve_target("en", "auto"), "zh-CN");
+    assert_eq!(resolve_target("ja", "auto"), "zh-CN");
+    assert_eq!(resolve_target("en", "fr"), "fr");
+}
+
+#[test]
+fn parses_google_segments() {
+    let (text, lang) = parse_google_response(MOCK_BODY).unwrap();
+    assert_eq!(text, "你好，世界");
+    assert_eq!(lang, "en");
+}
+
+#[test]
+fn rejects_non_json_and_empty_body() {
+    assert!(parse_google_response("<html>").is_err());
+    assert!(parse_google_response("{}").is_err());
+}
+
+#[test]
+fn translate_with_mock_http() {
+    let settings = Settings::default();
+    let t = translate_with("  Hello, world  ", &settings, |url, q| {
+        assert!(url.contains("tl=zh-CN"));
+        assert_eq!(q, "Hello, world");
+        Ok(MOCK_BODY.to_string())
+    })
+    .unwrap();
+    assert_eq!(t.source, "Hello, world");
+    assert_eq!(t.translated, "你好，世界");
+    assert_eq!(t.source_lang, "en");
+    assert_eq!(t.target_lang, "zh-CN");
+}
+
+#[test]
+fn translate_with_chinese_picks_english() {
+    let settings = Settings::default();
+    let body = r#"[[["Hello","你好",null,null,10]],null,"zh-CN",null,null,null,1,[],[["zh-CN"],null,[1],["zh-CN"]]]"#;
+    let t = translate_with("你好", &settings, |url, q| {
+        assert!(url.contains("tl=en"));
+        assert_eq!(q, "你好");
+        Ok(body.to_string())
+    })
+    .unwrap();
+    assert_eq!(t.translated, "Hello");
+    assert_eq!(t.source_lang, "zh-CN");
+    assert_eq!(t.target_lang, "en");
+}
+
+#[test]
+fn rejects_empty_text() {
+    let settings = Settings::default();
+    assert!(translate_with("   ", &settings, |_, _| Ok(MOCK_BODY.to_string())).is_err());
+}
+
+#[test]
+fn surfaces_http_errors() {
+    let settings = Settings::default();
+    let err = translate_with("hello", &settings, |_, _| Err("timeout".into())).unwrap_err();
+    assert!(err.contains("timeout") || err.contains("网络"));
+}
+
+#[test]
+fn language_labels() {
+    assert_eq!(lang_label("en"), "EN");
+    assert_eq!(lang_label("zh-CN"), "中文");
+    assert_eq!(lang_label("ja"), "日本語");
+}
+
+#[test]
+fn parses_hotkey_spec() {
+    let (mods, vk) = parse_hotkey("ctrl+alt+t").unwrap();
+    assert_eq!(mods & 0x0002, 0x0002);
+    assert_eq!(mods & 0x0001, 0x0001);
+    assert_eq!(mods & 0x4000, 0x4000);
+    assert_eq!(vk, b'T' as u32);
+    assert!(parse_hotkey("ctrl+alt").is_err());
+    assert!(parse_hotkey("ctrl+nope").is_err());
+}
+
+#[test]
+fn missing_config_gives_defaults() {
+    let dir = std::env::temp_dir().join("float-trans-test-missing");
+    let _ = std::fs::remove_file(dir.join("config.json"));
+    let s = load_settings(&dir.join("config.json")).unwrap();
+    assert_eq!(s, Settings::default());
+}
+
+#[test]
+fn reads_config_overrides() {
+    let dir = std::env::temp_dir().join("float-trans-test-read");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, r#"{"hotkey":"shift+f2","target_lang":"en"}"#).unwrap();
+    let s = load_settings(&path).unwrap();
+    assert_eq!(s.hotkey, "shift+f2");
+    assert_eq!(s.target_lang, "en");
+    assert_eq!(s.timeout_ms, Settings::default().timeout_ms);
+}
+
+#[test]
+fn malformed_config_names_path() {
+    let dir = std::env::temp_dir().join("float-trans-test-bad");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, "{not json").unwrap();
+    let err = load_settings(&path).unwrap_err();
+    assert!(err.contains("config.json"));
+}
+
+#[test]
+fn render_lines_for_result() {
+    let state = float_trans::ui::PopupState::Result {
+        translation: float_trans::translate::Translation {
+            source: "Hello, world".into(),
+            translated: "你好，世界".into(),
+            source_lang: "en".into(),
+            target_lang: "zh-CN".into(),
+        },
+        copied: false,
+    };
+    let lines = float_trans::ui::render_lines(&state);
+    assert!(lines[0].contains("EN") && lines[0].contains("中文"));
+    assert!(lines.iter().any(|l| l == "你好，世界"));
+}
