@@ -28,7 +28,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect, KillTimer, LoadCursorW,
     MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
     HTCAPTION, HWND_TOPMOST, IDC_ARROW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
@@ -224,6 +224,9 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 unsafe fn text_size(hdc: HDC, font: HFONT, text: &str, max_width: i32) -> (i32, i32) {
+    if text.is_empty() {
+        return (0, 0);
+    }
     unsafe {
         let old = SelectObject(hdc, font);
         let mut buf = wide(text);
@@ -472,8 +475,15 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
     }
 }
 
-unsafe fn refresh_window(hwnd: HWND, st: &mut AppState) {
+unsafe fn refresh_window(hwnd: HWND, st: &mut AppState, reposition: bool) {
     unsafe {
+        if !reposition {
+            let mut current = RECT::default();
+            if GetWindowRect(hwnd, &mut current).is_ok() {
+                st.pos_x = current.left;
+                st.pos_y = current.top;
+            }
+        }
         let hdc = GetDC(hwnd);
         let layout = compute_layout(hdc, st);
         let _ = ReleaseDC(hwnd, hdc);
@@ -524,7 +534,7 @@ unsafe fn present(state: PopupState) -> Option<(usize, u64, Settings)> {
         st.pos_x = pt.x + px(14, st.dpi);
         st.pos_y = pt.y + px(18, st.dpi);
         let hwnd = st.hwnd;
-        refresh_window(hwnd, st);
+        refresh_window(hwnd, st, true);
         Some((hwnd.0 as usize, generation, st.settings.clone()))
     })?;
     let hwnd = HWND(prepared.0 as *mut c_void);
@@ -607,7 +617,7 @@ unsafe fn handle_worker_result(hwnd: HWND, generation: u64, payload: *mut Worker
             if st.preview_mode {
                 preview_lines = Some(render_lines(&st.state));
             }
-            refresh_window(hwnd, st);
+            refresh_window(hwnd, st, false);
         });
         if let Some(lines) = preview_lines {
             for line in lines {
@@ -647,6 +657,12 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let _ = PostMessageW(hwnd, 0, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
     }
+}
+
+enum ClickAction {
+    Close,
+    Copy,
+    Drag,
 }
 
 unsafe extern "system" fn wndproc(
@@ -710,7 +726,7 @@ unsafe extern "system" fn wndproc(
                                 *copied = false;
                             }
                             let _ = KillTimer(st.hwnd, TIMER_COPIED);
-                            refresh_window(st.hwnd, st);
+                            refresh_window(st.hwnd, st, false);
                         }
                     });
                 } else if wparam.0 == TIMER_PREVIEW_QUIT {
@@ -720,13 +736,11 @@ unsafe extern "system" fn wndproc(
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
-                let handled = STATE.with(|cell| {
+                let action = STATE.with(|cell| -> Option<ClickAction> {
                     let mut borrow = cell.borrow_mut();
-                    let Some(st) = borrow.as_mut() else {
-                        return false;
-                    };
+                    let st = borrow.as_mut()?;
                     if st.state == PopupState::Hidden {
-                        return false;
+                        return None;
                     }
                     let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
@@ -739,8 +753,7 @@ unsafe extern "system" fn wndproc(
                     };
                     if inside(&layout.close_rect) {
                         st.state = PopupState::Hidden;
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                        true
+                        Some(ClickAction::Close)
                     } else if let Some(copy_rect) = layout.copy_rect {
                         if inside(&copy_rect) {
                             if let PopupState::Result {
@@ -750,24 +763,33 @@ unsafe extern "system" fn wndproc(
                             {
                                 clipboard::write_text(&translation.translated);
                                 *copied = true;
-                                let _ = SetTimer(hwnd, TIMER_COPIED, 1200, None);
-                                refresh_window(hwnd, st);
+                                Some(ClickAction::Copy)
+                            } else {
+                                None
                             }
-                            true
                         } else {
-                            drag_window(hwnd);
-                            true
+                            Some(ClickAction::Drag)
                         }
                     } else {
-                        drag_window(hwnd);
-                        true
+                        Some(ClickAction::Drag)
                     }
                 });
-                if handled {
-                    LRESULT(0)
-                } else {
-                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                match action {
+                    Some(ClickAction::Close) => STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            let _ = ShowWindow(st.hwnd, SW_HIDE);
+                        }
+                    }),
+                    Some(ClickAction::Copy) => STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            let _ = SetTimer(hwnd, TIMER_COPIED, 1200, None);
+                            refresh_window(st.hwnd, st, false);
+                        }
+                    }),
+                    Some(ClickAction::Drag) => drag_window(hwnd),
+                    None => return DefWindowProcW(hwnd, msg, wparam, lparam),
                 }
+                LRESULT(0)
             }
             WM_KEYDOWN => {
                 if wparam.0 == 0x1B {
