@@ -41,6 +41,47 @@ fn parses_clients5_response() {
 }
 
 #[test]
+fn falls_back_to_mymemory_when_google_fails() {
+    let settings = Settings::default();
+    let urls = std::cell::RefCell::new(Vec::new());
+    let t = translate_with("Hello, world", &settings, |url, _| {
+        urls.borrow_mut().push(url.to_string());
+        if url.contains("api.mymemory.translated.net") {
+            Ok(r#"{"responseData":{"translatedText":"你好，世界"},"responseStatus":200,"quotaFinished":false}"#.to_string())
+        } else {
+            Err("翻译请求过于频繁，请稍后再试".into())
+        }
+    })
+    .unwrap();
+    assert_eq!(t.translated, "你好，世界");
+    assert_eq!(t.source_lang, "en");
+    assert_eq!(t.target_lang, "zh-CN");
+    let urls = urls.into_inner();
+    assert_eq!(urls.len(), 4);
+    assert!(urls[3].contains("api.mymemory.translated.net/get"));
+    assert!(urls[3].contains("langpair=en%7Czh-CN"));
+}
+
+#[test]
+fn mymemory_uses_chinese_source_for_chinese_input() {
+    let settings = Settings::default();
+    let urls = std::cell::RefCell::new(Vec::new());
+    let t = translate_with("你好，世界", &settings, |url, _| {
+        urls.borrow_mut().push(url.to_string());
+        if url.contains("api.mymemory.translated.net") {
+            Ok(r#"{"responseData":{"translatedText":"Hello, world"},"responseStatus":200}"#.to_string())
+        } else {
+            Err("翻译请求过于频繁，请稍后再试".into())
+        }
+    })
+    .unwrap();
+    assert_eq!(t.translated, "Hello, world");
+    assert_eq!(t.target_lang, "en");
+    let urls = urls.into_inner();
+    assert!(urls[3].contains("langpair=zh-CN%7Cen"));
+}
+
+#[test]
 fn falls_back_to_legacy_endpoint() {
     let settings = Settings::default();
     let urls = std::cell::RefCell::new(Vec::new());

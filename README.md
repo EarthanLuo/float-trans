@@ -60,7 +60,7 @@ If another program already owns the configured hotkey, startup shows a dialog wi
 rustup toolchain install stable-x86_64-pc-windows-gnu
 ```
 
-- Network access to `clients5.google.com`, with `translate.googleapis.com` as fallback. Free endpoints can return `翻译请求过于频繁` when rate limited.
+- Network access to `clients5.google.com`, `translate.googleapis.com`, and `api.mymemory.translated.net`. Translation tries Google dict on `clients5.google.com`, Google dict on `translate.googleapis.com`, the older Google endpoint, then MyMemory. The configured `timeout_ms` is split across the routes. When the Google routes fail, text is sent to MyMemory. Free endpoints can return `翻译请求过于频繁` when rate limited.
 
 ## Build
 
@@ -73,7 +73,7 @@ The executable is `target\release\float-trans.exe`. Copy this file to run float-
 
 ## Troubleshooting
 
-- `翻译请求过于频繁`: Google rate limited the free endpoint. Wait and try again.
+- `翻译请求过于频繁`: every translation route was rate limited. Wait and try again.
 - `网络请求失败` or `翻译请求超时`: check the network connection. Set `proxy` in the config file when a system proxy is not detected.
 - Startup dialog about the hotkey: another program owns the combination. Choose a different `hotkey` in the config file.
 - No translation: select text first, or copy text to the clipboard before pressing the hotkey.
