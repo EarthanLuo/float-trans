@@ -599,6 +599,7 @@ unsafe fn refresh_window(hwnd: HWND, st: &mut AppState, reposition: bool) {
 
 struct WorkerResult {
     source: String,
+    raw_source: String,
     outcome: Result<Translation, String>,
     target: isize,
     eligible: bool,
@@ -648,20 +649,23 @@ unsafe fn start_translation(text_override: Option<String>) {
             .map(|st| st.hwnd.0 as isize)
             .unwrap_or(0)
     });
-    let (source, target, eligible) = match text_override {
-        Some(text) => (text, 0, false),
+    let (source, raw_source, target, eligible) = match text_override {
+        Some(text) => (text, String::new(), 0, false),
         None => {
             let target = GetForegroundWindow().0 as isize;
             match clipboard::capture_selection() {
                 Some(cap) => {
+                    let eligible = cap.fresh && cap.exact && target != 0 && target != popup_raw;
                     dbg_log(&format!(
-                        "captured fresh={} exact={} len={}",
+                        "captured fresh={} exact={} target={} popup={} eligible={} len={}",
                         cap.fresh,
                         cap.exact,
+                        target,
+                        popup_raw,
+                        eligible,
                         cap.text.len()
                     ));
-                    let eligible = cap.fresh && cap.exact && target != 0 && target != popup_raw;
-                    (cap.text, target, eligible)
+                    (cap.text, cap.raw, target, eligible)
                 }
                 None => {
                     dbg_log("capture returned None");
@@ -687,6 +691,7 @@ unsafe fn start_translation(text_override: Option<String>) {
         let outcome = translate(&source, &settings);
         let payload = Box::into_raw(Box::new(WorkerResult {
             source,
+            raw_source,
             outcome,
             target,
             eligible,
@@ -721,7 +726,7 @@ unsafe fn handle_worker_result(hwnd: HWND, generation: u64, payload: *mut Worker
                         result.eligible,
                         result.target,
                         st.hwnd.0 as isize,
-                        &translation.source,
+                        &result.raw_source,
                         &translation.translated,
                     ) {
                         Some(pending) => ReplacePhase::Ready(pending),

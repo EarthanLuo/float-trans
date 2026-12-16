@@ -30,8 +30,10 @@ pub struct Captured {
     pub text: String,
     /// True when Ctrl+C produced a fresh copy; false when we fell back to the existing clipboard.
     pub fresh: bool,
-    /// True when the raw selection had no surrounding whitespace removed and fit MAX_CHARS.
+    /// True when the raw selection fit MAX_CHARS and was not truncated.
     pub exact: bool,
+    /// Raw clipboard text before trimming, used for exact selection verification.
+    pub raw: String,
 }
 
 enum SavedData {
@@ -334,19 +336,19 @@ fn clean(text: String) -> Option<String> {
     Some(trimmed.chars().take(MAX_CHARS).collect())
 }
 
-fn clean_exact(text: String) -> Option<(String, bool)> {
-    let trimmed = text.trim();
+fn clean_capture(raw: String) -> Option<(String, bool, String)> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
+    let exact = raw.chars().count() <= MAX_CHARS;
     let count = trimmed.chars().count();
-    let exact = text == trimmed && count <= MAX_CHARS;
     let cleaned = if count > MAX_CHARS {
         trimmed.chars().take(MAX_CHARS).collect()
     } else {
         trimmed.to_string()
     };
-    Some((cleaned, exact))
+    Some((cleaned, exact, raw))
 }
 
 /// Send Ctrl+C and wait for a fresh clipboard change. Returns raw text and its sequence.
@@ -406,11 +408,12 @@ pub fn capture_selection() -> Option<Captured> {
 
     if let Some((raw, seq_after)) = fresh_text {
         snapshot.restore_if_unchanged(seq_after);
-        let (text, exact) = clean_exact(raw)?;
+        let (text, exact, raw) = clean_capture(raw)?;
         return Some(Captured {
             text,
             fresh: true,
             exact,
+            raw,
         });
     }
 
@@ -420,6 +423,7 @@ pub fn capture_selection() -> Option<Captured> {
         text,
         fresh: false,
         exact: false,
+        raw: String::new(),
     })
 }
 
@@ -459,17 +463,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_requires_no_trim_and_within_limit() {
-        let (text, exact) = clean_exact("Hello, world".to_string()).unwrap();
+    fn exact_requires_within_limit_and_preserves_raw() {
+        let (text, exact, raw) = clean_capture("Hello, world".to_string()).unwrap();
         assert_eq!(text, "Hello, world");
+        assert_eq!(raw, "Hello, world");
         assert!(exact);
 
-        let (text, exact) = clean_exact(" Hello ".to_string()).unwrap();
+        let (text, exact, raw) = clean_capture(" Hello \n".to_string()).unwrap();
         assert_eq!(text, "Hello");
-        assert!(!exact);
+        assert_eq!(raw, " Hello \n");
+        assert!(exact);
 
         let long = "a".repeat(MAX_CHARS + 1);
-        let (text, exact) = clean_exact(long).unwrap();
+        let (text, exact, _) = clean_capture(long).unwrap();
         assert_eq!(text.chars().count(), MAX_CHARS);
         assert!(!exact);
     }

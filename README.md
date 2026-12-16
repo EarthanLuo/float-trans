@@ -17,7 +17,7 @@ Controls on the card:
 - Drag the card to move it.
 - `Esc` or **×** closes the card.
 
-Replacement works only when the original selection was copied fresh from a real edit selection, had no surrounding whitespace removed, and was at most 5000 characters. It pastes plain text with `Ctrl+V`, so terminal apps and inputs with other paste keys are not supported. Each translation result can replace the selection once. float-trans restores the previous clipboard contents after pasting.
+Replacement works only when the original selection was copied fresh from a real edit selection, was at most 5000 characters. It pastes plain text with `Ctrl+V`, so terminal apps and inputs with other paste keys are not supported. Each translation result can replace the selection once. float-trans restores the previous clipboard contents after pasting.
 
 When you trigger a translation, the program copies the selected text, reads the clipboard, and restores the previous text clipboard entry. If the selection cannot be copied, the program translates the current clipboard text instead. When both are empty, the card reports `未检测到选中文本`.
 
