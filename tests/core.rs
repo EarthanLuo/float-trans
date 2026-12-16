@@ -12,10 +12,9 @@ const MOCK_BODY: &str = r#"[[["你好，世界","Hello, world",null,null,10]],nu
 #[test]
 fn builds_google_url() {
     let url = google_url("zh-CN");
-    assert!(url.starts_with("https://translate.googleapis.com/translate_a/single?"));
+    assert!(url.starts_with("https://clients5.google.com/translate_a/t?"));
     assert!(url.contains("tl=zh-CN"));
-    assert!(url.contains("client=gtx"));
-    assert!(url.contains("dt=t"));
+    assert!(url.contains("client=dict-chrome-ex"));
 }
 
 #[test]
@@ -32,6 +31,33 @@ fn parses_google_segments() {
     let (text, lang) = parse_google_response(MOCK_BODY).unwrap();
     assert_eq!(text, "你好，世界");
     assert_eq!(lang, "en");
+}
+
+#[test]
+fn parses_clients5_response() {
+    let (text, lang) = parse_google_response(r#"[["你好，世界","en"]]"#).unwrap();
+    assert_eq!(text, "你好，世界");
+    assert_eq!(lang, "en");
+}
+
+#[test]
+fn falls_back_to_legacy_endpoint() {
+    let settings = Settings::default();
+    let urls = std::cell::RefCell::new(Vec::new());
+    let t = translate_with("Hello, world", &settings, |url, _| {
+        urls.borrow_mut().push(url.to_string());
+        if url.contains("clients5.google.com") {
+            Err("翻译请求过于频繁".into())
+        } else {
+            Ok(MOCK_BODY.to_string())
+        }
+    })
+    .unwrap();
+    assert_eq!(t.translated, "你好，世界");
+    let urls = urls.into_inner();
+    assert_eq!(urls.len(), 2);
+    assert!(urls[0].contains("clients5.google.com"));
+    assert!(urls[1].contains("translate.googleapis.com"));
 }
 
 #[test]

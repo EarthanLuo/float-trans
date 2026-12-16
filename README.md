@@ -60,7 +60,7 @@ If another program already owns the configured hotkey, startup shows a dialog wi
 rustup toolchain install stable-x86_64-pc-windows-gnu
 ```
 
-- Network access to `translate.googleapis.com`. The free endpoint can return `翻译请求过于频繁` when rate limited.
+- Network access to `clients5.google.com`, with `translate.googleapis.com` as fallback. Free endpoints can return `翻译请求过于频繁` when rate limited.
 
 ## Build
 

@@ -11,8 +11,15 @@ pub struct Translation {
 
 const MAX_CHARS: usize = 5000;
 
-/// Build the Google free endpoint base URL for `target_lang`; the query is sent separately.
+/// Build the primary Google free endpoint URL for `target_lang`; the query is sent separately.
 pub fn google_url(target_lang: &str) -> String {
+    format!(
+        "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl={target_lang}"
+    )
+}
+
+/// Older Google endpoint used as a fallback when the primary endpoint fails.
+pub fn legacy_google_url(target_lang: &str) -> String {
     format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={target_lang}&dt=t"
     )
@@ -31,7 +38,7 @@ pub fn resolve_target(detected: &str, configured: &str) -> String {
     }
 }
 
-/// Parse the Google `translate_a/single` JSON array.
+/// Parse the Google free endpoint JSON response from either response shape.
 /// Returns (translated_text_joined, detected_source_lang).
 pub fn parse_google_response(body: &str) -> Result<(String, String), String> {
     let value: serde_json::Value =
@@ -39,30 +46,45 @@ pub fn parse_google_response(body: &str) -> Result<(String, String), String> {
     let payload = value
         .as_array()
         .ok_or_else(|| "翻译服务返回格式异常：不是数组".to_string())?;
-    let segments = payload
+    let first = payload
         .first()
         .and_then(|v| v.as_array())
         .ok_or_else(|| "翻译服务返回格式异常：缺少翻译片段".to_string())?;
     let mut translated = String::new();
-    for segment in segments {
-        let part = segment
-            .as_array()
-            .and_then(|s| s.first())
+    let detected = if first.first().is_some_and(|v| v.is_string()) {
+        translated.push_str(
+            first
+                .first()
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "翻译服务返回格式异常：翻译片段不完整".to_string())?,
+        );
+        first
+            .get(1)
             .and_then(|v| v.as_str())
-            .ok_or_else(|| "翻译服务返回格式异常：翻译片段不完整".to_string())?;
-        translated.push_str(part);
-    }
-    let detected = payload
-        .get(2)
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "翻译服务返回格式异常：缺少源语言".to_string())?;
+            .ok_or_else(|| "翻译服务返回格式异常：缺少源语言".to_string())?
+            .to_string()
+    } else {
+        for segment in first {
+            let part = segment
+                .as_array()
+                .and_then(|s| s.first())
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "翻译服务返回格式异常：翻译片段不完整".to_string())?;
+            translated.push_str(part);
+        }
+        payload
+            .get(2)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "翻译服务返回格式异常：缺少源语言".to_string())?
+            .to_string()
+    };
     if translated.trim().is_empty() {
         return Err("翻译服务没有返回译文".to_string());
     }
     if detected.trim().is_empty() {
         return Err("翻译服务没有返回源语言".to_string());
     }
-    Ok((translated, detected.to_string()))
+    Ok((translated, detected))
 }
 
 fn looks_chinese(text: &str) -> bool {
@@ -81,14 +103,23 @@ where
     let source: String = trimmed.chars().take(MAX_CHARS).collect();
     let hint = if looks_chinese(&source) { "zh" } else { "en" };
     let target = resolve_target(hint, &settings.target_lang);
-    let url = google_url(&target);
-    let body = http(&url, &source).map_err(|e| {
-        if e.contains("超时") || e.contains("网络") || e.contains("请求") || e.contains("翻译") {
-            e
-        } else {
-            format!("网络请求失败：{e}")
-        }
-    })?;
+    let body = match http(&google_url(&target), &source) {
+        Ok(body) => body,
+        Err(primary_error) => match http(&legacy_google_url(&target), &source) {
+            Ok(body) => body,
+            Err(_) => {
+                return Err(if primary_error.contains("超时")
+                    || primary_error.contains("网络")
+                    || primary_error.contains("请求")
+                    || primary_error.contains("翻译")
+                {
+                    primary_error
+                } else {
+                    format!("网络请求失败：{primary_error}")
+                });
+            }
+        },
+    };
     let (translated, detected) = parse_google_response(&body)?;
     Ok(Translation {
         source,
@@ -98,7 +129,7 @@ where
     })
 }
 
-/// Live translation through WinHTTP.
+/// Live translation through system curl.
 pub fn translate(text: &str, settings: &Settings) -> Result<Translation, String> {
     translate_with(text, settings, |url, q| {
         crate::http::http_get(url, q, settings.timeout_ms, &settings.proxy)
