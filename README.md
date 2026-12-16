@@ -82,7 +82,9 @@ The executable is `target\release\float-trans.exe`. Copy this file to run float-
 
 Every push and pull request runs `cargo test --locked` and `cargo build --release --locked` on Windows through GitHub Actions. The workflow also uploads `float-trans.exe` as a build artifact.
 
-To publish a version, push a tag such as `v0.1.0`. The release workflow runs the tests, builds the executable, and attaches `float-trans.exe` to a new GitHub Release.
+To publish a version, update `Cargo.toml` and `CHANGELOG.md`, then push a matching tag such as `v0.2.0`. The release workflow checks that the tag matches the Cargo version, runs the tests, builds the executable, reads the release notes from `CHANGELOG.md`, and attaches `float-trans.exe` to a new GitHub Release.
+
+See [CHANGELOG.md](CHANGELOG.md) for version history.
 
 ## License
 

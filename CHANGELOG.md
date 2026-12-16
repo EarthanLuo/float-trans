@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to float-trans are documented in this file.
+
+## [0.2.0] - 2026-12-16
+
+### Added
+
+- Replace hotkey (`Ctrl+Alt+G` by default) to replace the original selection in the source input with the translation.
+- Automatic fallback across translation routes: Google dict on `clients5.google.com`, Bing web translate, MyMemory, Google dict on `translate.googleapis.com`, and the older Google endpoint.
+- Full clipboard snapshot and restore across text, image, and file-list formats.
+- Second hotkey field in the settings window with duplicate-hotkey validation.
+- Card footer hint for the replace hotkey and transient success or failure feedback.
+
+### Changed
+
+- Replacement verification keeps the raw selection text, so selections with surrounding whitespace or trailing newlines remain replaceable.
+- Bing web translation caches its session and reuses it for 25 minutes.
+- Per-route timeouts use `timeout_ms` with an overall cap of twice `timeout_ms`.
+
+### Fixed
+
+- Google translate requests returning HTTP 429 on the legacy endpoint no longer block translation.
+- Selections copied from browser contenteditable inputs with trailing newlines can now be replaced.
+- Non-text clipboard contents are preserved after selection capture and replacement.
+
+### Limitations
+
+- Replacement targets browser and Electron plain-text inputs using `Ctrl+V`. Terminal and TUI applications are not supported.
+- Each translation result can replace the selection once and only when the source selection is at most 5000 characters.
+
+## [0.1.0]
+
+- Initial standalone Win32 translation popup with a global hotkey, tray icon, settings window, proxy support, and clipboard copy.

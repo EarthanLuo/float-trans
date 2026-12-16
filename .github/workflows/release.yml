@@ -20,14 +20,44 @@ jobs:
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
           rustup default stable-x86_64-pc-windows-gnu
 
+      - name: Check tag matches Cargo version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace '^v', ''
+          $line = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw 'Could not read package version from Cargo.toml' }
+          $cargoVersion = $line.Matches[0].Groups[1].Value
+          if ($cargoVersion -ne $version) { throw "Tag $tag does not match Cargo.toml version $cargoVersion" }
+
       - name: Run tests
         run: cargo test --locked
 
       - name: Build release
         run: cargo build --release --locked
 
+      - name: Build release notes from CHANGELOG
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace '^v', ''
+          $lines = Get-Content CHANGELOG.md
+          $heading = '^## \[' + [regex]::Escape($version) + '\]'
+          $start = -1
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match $heading) { $start = $i; break }
+          }
+          if ($start -lt 0) { throw "CHANGELOG.md has no section for $version" }
+          $end = $lines.Count
+          for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^## \[') { $end = $i; break }
+          }
+          if ($end -le $start + 1) { $section = '' } else { $section = ($lines[($start + 1)..($end - 1)] -join "`n").Trim() }
+          $notes = "# $tag`n`n$section`n"
+          Set-Content -Path release-notes.md -Value $notes -Encoding utf8
+
       - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" target/release/float-trans.exe --title "${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" target/release/float-trans.exe --title "float-trans ${{ github.ref_name }}" --notes-file release-notes.md
