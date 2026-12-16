@@ -1,7 +1,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::clipboard;
 use crate::config::Settings;
-use crate::hotkey::{self, HOTKEY_ID};
+use crate::hotkey::{self, HOTKEY_ID, REPLACE_HOTKEY_ID};
+use crate::replace::{self, PendingReplace, ReplaceOutcome, ReplacePhase};
 use crate::settings;
 use crate::translate::{lang_label, translate, Translation};
 use crate::tray::{self, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE};
@@ -10,6 +11,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
 use std::thread;
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM,
@@ -30,7 +32,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect, KillTimer, LoadCursorW,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect,
+    KillTimer, LoadCursorW,
     MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
     HTCAPTION, HWND_TOPMOST, IDC_ARROW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
@@ -95,6 +98,8 @@ fn display_source(source: &str) -> String {
 const WM_APP_RESULT: u32 = WM_APP + 1;
 const TIMER_COPIED: usize = 1;
 const TIMER_PREVIEW_QUIT: usize = 2;
+const TIMER_FEEDBACK: usize = 3;
+const WM_APP_REPLACE: u32 = WM_APP + 2;
 const MUTEX_NAME: &str = "Local\\FloatTransSingleInstance";
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
@@ -171,6 +176,13 @@ struct Layout {
     body_y: i32,
     copy_rect: Option<RECT>,
     close_rect: RECT,
+    footer_y: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FooterFeedback {
+    text: String,
+    is_error: bool,
 }
 
 struct AppState {
@@ -186,6 +198,8 @@ struct AppState {
     fonts: Fonts,
     tray_added: bool,
     preview_mode: bool,
+    replace: ReplacePhase,
+    replace_feedback: Option<FooterFeedback>,
     _mutex: Option<HANDLE>,
 }
 
@@ -236,6 +250,31 @@ fn taskbar_created_message() -> u32 {
         let name = wide("TaskbarCreated");
         unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
     })
+}
+
+fn footer_feedback(st: &AppState) -> Option<(String, bool)> {
+    if let Some(feedback) = &st.replace_feedback {
+        return Some((feedback.text.clone(), feedback.is_error));
+    }
+    if !matches!(st.state, PopupState::Result { .. }) {
+        return None;
+    }
+    match &st.replace {
+        ReplacePhase::Ready(_) => Some((
+            format!("按 {} 替换原文", st.settings.replace_hotkey.to_uppercase()),
+            false,
+        )),
+        ReplacePhase::InFlight(_) => Some(("替换中…".to_string(), false)),
+        ReplacePhase::None => None,
+    }
+}
+
+fn clear_replace_state(st: &mut AppState) {
+    st.replace = ReplacePhase::None;
+    st.replace_feedback = None;
+    unsafe {
+        let _ = KillTimer(st.hwnd, TIMER_FEEDBACK);
+    }
 }
 
 unsafe fn text_size(hdc: HDC, font: HFONT, text: &str, max_width: i32) -> (i32, i32) {
@@ -326,7 +365,16 @@ unsafe fn compute_layout(hdc: HDC, st: &AppState) -> Layout {
         let (_, bh) = text_size(hdc, body_font, &body_text, content_w);
         let min_h = px(96, dpi);
         let max_h = px(560, dpi);
-        let height = (body_y + bh + pad).clamp(min_h, max_h);
+        let footer = footer_feedback(st);
+        let footer_h = px(18, dpi);
+        let footer_gap = px(6, dpi);
+        let extra = if footer.is_some() {
+            footer_gap + footer_h
+        } else {
+            0
+        };
+        let height = (body_y + bh + extra + pad).clamp(min_h, max_h);
+        let footer_y = footer.as_ref().map(|_| (height - pad - footer_h).max(0));
 
         Layout {
             height,
@@ -336,6 +384,7 @@ unsafe fn compute_layout(hdc: HDC, st: &AppState) -> Layout {
             body_y,
             copy_rect,
             close_rect,
+            footer_y,
         }
     }
 }
@@ -463,17 +512,41 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
             let old = SelectObject(mem, body_font);
             SetTextColor(mem, COLORREF(body_color));
             let mut buf = wide(&body_text);
+            let bottom = layout
+                .footer_y
+                .map(|fy| fy - px(4, dpi))
+                .unwrap_or(h - pad)
+                .max(layout.body_y + px(16, dpi));
             let mut r = RECT {
                 left: pad,
                 top: layout.body_y,
                 right: pad + content_w,
-                bottom: (h - pad).max(layout.body_y + px(16, dpi)),
+                bottom,
             };
             DrawTextW(
                 mem,
                 &mut buf,
                 &mut r,
                 DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem, old);
+        }
+
+        if let (Some(fy), Some((footer_text, is_error))) = (layout.footer_y, footer_feedback(st)) {
+            let old = SelectObject(mem, st.fonts.source);
+            SetTextColor(mem, COLORREF(if is_error { C_ERROR } else { C_MUTED }));
+            let mut buf = wide(&footer_text);
+            let mut r = RECT {
+                left: pad,
+                top: fy,
+                right: pad + content_w,
+                bottom: fy + px(18, dpi),
+            };
+            DrawTextW(
+                mem,
+                &mut buf,
+                &mut r,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             SelectObject(mem, old);
         }
@@ -527,6 +600,8 @@ unsafe fn refresh_window(hwnd: HWND, st: &mut AppState, reposition: bool) {
 struct WorkerResult {
     source: String,
     outcome: Result<Translation, String>,
+    target: isize,
+    eligible: bool,
 }
 
 unsafe fn present(state: PopupState) -> Option<(usize, u64, Settings)> {
@@ -535,6 +610,7 @@ unsafe fn present(state: PopupState) -> Option<(usize, u64, Settings)> {
         let st = borrow.as_mut()?;
         st.generation += 1;
         let generation = st.generation;
+        clear_replace_state(st);
         st.state = state;
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -566,23 +642,38 @@ unsafe fn start_translation(text_override: Option<String>) {
             .map(|st| st.settings.hotkey.to_uppercase())
             .unwrap_or_default()
     });
-    let source = match text_override {
-        Some(text) => text,
-        None => match clipboard::capture_selection() {
-            Some(cap) => {
-                dbg_log(&format!("captured fresh={} len={}", cap.fresh, cap.text.len()));
-                cap.text
+    let popup_raw = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|st| st.hwnd.0 as isize)
+            .unwrap_or(0)
+    });
+    let (source, target, eligible) = match text_override {
+        Some(text) => (text, 0, false),
+        None => {
+            let target = GetForegroundWindow().0 as isize;
+            match clipboard::capture_selection() {
+                Some(cap) => {
+                    dbg_log(&format!(
+                        "captured fresh={} exact={} len={}",
+                        cap.fresh,
+                        cap.exact,
+                        cap.text.len()
+                    ));
+                    let eligible = cap.fresh && cap.exact && target != 0 && target != popup_raw;
+                    (cap.text, target, eligible)
+                }
+                None => {
+                    dbg_log("capture returned None");
+                    let message = format!("未检测到选中文本\n先选中文字，再按 {hotkey_label}");
+                    present(PopupState::Error {
+                        source: String::new(),
+                        message,
+                    });
+                    return;
+                }
             }
-            None => {
-                dbg_log("capture returned None");
-                let message = format!("未检测到选中文本\n先选中文字，再按 {hotkey_label}");
-                present(PopupState::Error {
-                    source: String::new(),
-                    message,
-                });
-                return;
-            }
-        },
+        }
     };
     let Some((hwnd_raw, generation, settings)) =
         present(PopupState::Loading {
@@ -594,7 +685,12 @@ unsafe fn start_translation(text_override: Option<String>) {
     dbg_log(&format!("translate gen={generation}"));
     thread::spawn(move || {
         let outcome = translate(&source, &settings);
-        let payload = Box::into_raw(Box::new(WorkerResult { source, outcome }));
+        let payload = Box::into_raw(Box::new(WorkerResult {
+            source,
+            outcome,
+            target,
+            eligible,
+        }));
         let hwnd = HWND(hwnd_raw as *mut c_void);
         let _ = PostMessageW(
             hwnd,
@@ -607,7 +703,7 @@ unsafe fn start_translation(text_override: Option<String>) {
 
 unsafe fn handle_worker_result(hwnd: HWND, generation: u64, payload: *mut WorkerResult) {
     unsafe {
-        let result = Box::from_raw(payload);
+        let result = *Box::from_raw(payload);
         let mut preview_lines = None;
         STATE.with(|cell| {
             let mut borrow = cell.borrow_mut();
@@ -620,14 +716,29 @@ unsafe fn handle_worker_result(hwnd: HWND, generation: u64, payload: *mut Worker
             }
             dbg_log(&format!("result gen={generation} ok={}", result.outcome.is_ok()));
             st.state = match result.outcome {
-                Ok(translation) => PopupState::Result {
-                    translation,
-                    copied: false,
-                },
-                Err(message) => PopupState::Error {
-                    source: result.source,
-                    message,
-                },
+                Ok(translation) => {
+                    st.replace = match replace::pending_from(
+                        result.eligible,
+                        result.target,
+                        st.hwnd.0 as isize,
+                        &translation.source,
+                        &translation.translated,
+                    ) {
+                        Some(pending) => ReplacePhase::Ready(pending),
+                        None => ReplacePhase::None,
+                    };
+                    PopupState::Result {
+                        translation,
+                        copied: false,
+                    }
+                }
+                Err(message) => {
+                    st.replace = ReplacePhase::None;
+                    PopupState::Error {
+                        source: result.source,
+                        message,
+                    }
+                }
             };
             if st.preview_mode {
                 preview_lines = Some(render_lines(&st.state));
@@ -640,6 +751,84 @@ unsafe fn handle_worker_result(hwnd: HWND, generation: u64, payload: *mut Worker
             }
         }
     }
+}
+
+struct ReplaceResult {
+    generation: u64,
+    outcome: ReplaceOutcome,
+}
+
+fn run_replace(pending: PendingReplace, popup_raw: isize) -> ReplaceOutcome {
+    unsafe {
+        let target = HWND(pending.target as *mut c_void);
+        let popup = HWND(popup_raw as *mut c_void);
+        let foreground = GetForegroundWindow();
+        if foreground.0 != target.0 {
+            if foreground.0 != popup.0 {
+                return ReplaceOutcome::WrongForeground;
+            }
+            let _ = SetForegroundWindow(target);
+            let deadline = Instant::now() + Duration::from_millis(300);
+            let mut restored = false;
+            while Instant::now() < deadline {
+                if GetForegroundWindow().0 == target.0 {
+                    restored = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if !restored {
+                return ReplaceOutcome::RefocusFailed;
+            }
+        }
+        clipboard::replace_selected_text(&pending.source, &pending.translated)
+    }
+}
+
+unsafe fn trigger_replace() {
+    let prepared = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let st = borrow.as_mut()?;
+        let pending = match (&st.state, &st.replace) {
+            (PopupState::Result { .. }, ReplacePhase::Ready(pending)) => pending.clone(),
+            _ => return None,
+        };
+        st.replace = ReplacePhase::InFlight(pending.clone());
+        st.replace_feedback = None;
+        let _ = KillTimer(st.hwnd, TIMER_FEEDBACK);
+        refresh_window(st.hwnd, st, false);
+        Some((pending, st.hwnd.0 as isize, st.generation, st.hwnd.0 as usize))
+    });
+    let Some((pending, popup_raw, generation, hwnd_raw)) = prepared else {
+        return;
+    };
+    thread::spawn(move || {
+        let outcome = run_replace(pending, popup_raw);
+        let payload = Box::into_raw(Box::new(ReplaceResult { generation, outcome }));
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let _ = PostMessageW(hwnd, WM_APP_REPLACE, WPARAM(0), LPARAM(payload as isize));
+    });
+}
+
+unsafe fn handle_replace_result(hwnd: HWND, payload: *mut ReplaceResult) {
+    let result = *Box::from_raw(payload);
+    STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(st) = borrow.as_mut() else {
+            return;
+        };
+        if st.generation != result.generation {
+            return;
+        }
+        let phase = std::mem::replace(&mut st.replace, ReplacePhase::None);
+        st.replace = replace::finish(phase, result.outcome);
+        st.replace_feedback = Some(FooterFeedback {
+            text: result.outcome.message().to_string(),
+            is_error: result.outcome.is_error(),
+        });
+        let _ = SetTimer(hwnd, TIMER_FEEDBACK, 2000, None);
+        refresh_window(hwnd, st, false);
+    });
 }
 
 unsafe fn show_tray_menu(hwnd: HWND) {
@@ -736,6 +925,8 @@ unsafe extern "system" fn wndproc(
                 dbg_log(&format!("WM_HOTKEY id={}", wparam.0));
                 if wparam.0 as i32 == HOTKEY_ID {
                     start_translation(None);
+                } else if wparam.0 as i32 == REPLACE_HOTKEY_ID {
+                    trigger_replace();
                 }
                 LRESULT(0)
             }
@@ -750,6 +941,10 @@ unsafe extern "system" fn wndproc(
             }
             WM_APP_RESULT => {
                 handle_worker_result(hwnd, wparam.0 as u64, lparam.0 as *mut WorkerResult);
+                LRESULT(0)
+            }
+            WM_APP_REPLACE => {
+                handle_replace_result(hwnd, lparam.0 as *mut ReplaceResult);
                 LRESULT(0)
             }
             WM_COMMAND => {
@@ -781,6 +976,14 @@ unsafe extern "system" fn wndproc(
                             refresh_window(st.hwnd, st, false);
                         }
                     });
+                } else if wparam.0 == TIMER_FEEDBACK {
+                    STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            st.replace_feedback = None;
+                            let _ = KillTimer(st.hwnd, TIMER_FEEDBACK);
+                            refresh_window(st.hwnd, st, false);
+                        }
+                    });
                 } else if wparam.0 == TIMER_PREVIEW_QUIT {
                     let _ = KillTimer(hwnd, TIMER_PREVIEW_QUIT);
                     let _ = DestroyWindow(hwnd);
@@ -804,6 +1007,7 @@ unsafe extern "system" fn wndproc(
                         pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom
                     };
                     if inside(&layout.close_rect) {
+                        clear_replace_state(st);
                         st.state = PopupState::Hidden;
                         Some(ClickAction::Close)
                     } else if let Some(copy_rect) = layout.copy_rect {
@@ -829,6 +1033,7 @@ unsafe extern "system" fn wndproc(
                 match action {
                     Some(ClickAction::Close) => STATE.with(|cell| {
                         if let Some(st) = cell.borrow_mut().as_mut() {
+                            clear_replace_state(st);
                             let _ = ShowWindow(st.hwnd, SW_HIDE);
                         }
                     }),
@@ -847,6 +1052,7 @@ unsafe extern "system" fn wndproc(
                 if wparam.0 == 0x1B {
                     STATE.with(|cell| {
                         if let Some(st) = cell.borrow_mut().as_mut() {
+                            clear_replace_state(st);
                             st.state = PopupState::Hidden;
                             let _ = ShowWindow(st.hwnd, SW_HIDE);
                         }
@@ -949,6 +1155,8 @@ unsafe fn create_popup(
             fonts: Fonts::create(dpi),
             tray_added: false,
             preview_mode,
+            replace: ReplacePhase::None,
+            replace_feedback: None,
             _mutex: mutex,
         };
         STATE.with(|cell| {
@@ -961,15 +1169,40 @@ unsafe fn create_popup(
 unsafe fn cleanup_after_loop() {
     STATE.with(|cell| {
         if let Some(st) = cell.borrow().as_ref() {
-            hotkey::unregister(st.hwnd);
+            hotkey::unregister(HOTKEY_ID, st.hwnd);
+            hotkey::unregister(REPLACE_HOTKEY_ID, st.hwnd);
         }
         *cell.borrow_mut() = None;
     });
 }
 
+fn show_hotkey_error(error: &str, field: &str) {
+    let msg: Vec<u16> = format!(
+        "{error}\n请在 %USERPROFILE%\\.float-trans\\config.json 修改 {field}。"
+    )
+    .encode_utf16()
+    .chain(std::iter::once(0))
+    .collect();
+    let title: Vec<u16> = "划词翻译"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            HWND::default(),
+            PCWSTR(msg.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 /// Create the hidden popup window, tray icon, register hotkey, run message loop until quit.
 pub fn run(settings: Settings) -> Result<(), String> {
-    dbg_log(&format!("run start hotkey={}", settings.hotkey));
+    dbg_log(&format!(
+        "run start hotkey={} replace_hotkey={}",
+        settings.hotkey, settings.replace_hotkey
+    ));
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex_name: Vec<u16> = MUTEX_NAME
@@ -991,24 +1224,19 @@ pub fn run(settings: Settings) -> Result<(), String> {
                 return Err(e);
             }
         };
-        if let Err(e) = hotkey::register(&settings.hotkey, hwnd) {
+        if let Err(e) = hotkey::register(HOTKEY_ID, &settings.hotkey, hwnd) {
             dbg_log(&format!("register failed: {e}"));
-            let msg: Vec<u16> = format!(
-                "{e}\n请在 %USERPROFILE%\\.float-trans\\config.json 修改 hotkey。"
-            )
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-            let title: Vec<u16> = "划词翻译"
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            MessageBoxW(
-                HWND::default(),
-                PCWSTR(msg.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONERROR,
-            );
+            show_hotkey_error(&e, "hotkey");
+            let _ = DestroyWindow(hwnd);
+            STATE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            return Err(e);
+        }
+        if let Err(e) = hotkey::register(REPLACE_HOTKEY_ID, &settings.replace_hotkey, hwnd) {
+            dbg_log(&format!("replace register failed: {e}"));
+            hotkey::unregister(HOTKEY_ID, hwnd);
+            show_hotkey_error(&e, "replace_hotkey");
             let _ = DestroyWindow(hwnd);
             STATE.with(|cell| {
                 *cell.borrow_mut() = None;
@@ -1059,10 +1287,30 @@ pub(crate) fn apply_settings(new_settings: Settings) -> Result<(), String> {
             .ok_or_else(|| "应用尚未初始化".to_string())?;
         Ok::<_, String>((st.hwnd, st.settings.clone()))
     })?;
-    if new_settings.hotkey != old_settings.hotkey {
-        hotkey::unregister(hwnd);
-        if let Err(e) = hotkey::register(&new_settings.hotkey, hwnd) {
-            let _ = hotkey::register(&old_settings.hotkey, hwnd);
+    let translate_changed = new_settings.hotkey != old_settings.hotkey;
+    let replace_changed = new_settings.replace_hotkey != old_settings.replace_hotkey;
+    if translate_changed {
+        hotkey::unregister(HOTKEY_ID, hwnd);
+    }
+    if replace_changed {
+        hotkey::unregister(REPLACE_HOTKEY_ID, hwnd);
+    }
+    if translate_changed {
+        if let Err(e) = hotkey::register(HOTKEY_ID, &new_settings.hotkey, hwnd) {
+            let _ = hotkey::register(HOTKEY_ID, &old_settings.hotkey, hwnd);
+            if replace_changed {
+                let _ = hotkey::register(REPLACE_HOTKEY_ID, &old_settings.replace_hotkey, hwnd);
+            }
+            return Err(e);
+        }
+    }
+    if replace_changed {
+        if let Err(e) = hotkey::register(REPLACE_HOTKEY_ID, &new_settings.replace_hotkey, hwnd) {
+            if translate_changed {
+                hotkey::unregister(HOTKEY_ID, hwnd);
+                let _ = hotkey::register(HOTKEY_ID, &old_settings.hotkey, hwnd);
+            }
+            let _ = hotkey::register(REPLACE_HOTKEY_ID, &old_settings.replace_hotkey, hwnd);
             return Err(e);
         }
     }

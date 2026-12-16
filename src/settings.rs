@@ -26,6 +26,7 @@ const CLASS_NAME: &str = "FloatTransSettings";
 const TITLE: &str = "划词翻译设置";
 const ID_EDIT_HOTKEY: i32 = 101;
 const ID_COMBO_TARGET: i32 = 102;
+const ID_EDIT_REPLACE_HOTKEY: i32 = 105;
 const ID_EDIT_TIMEOUT: i32 = 103;
 const ID_EDIT_PROXY: i32 = 104;
 const ID_BTN_SAVE: i32 = 111;
@@ -48,7 +49,10 @@ impl Drop for SettingsWindow {
 
 struct HotkeyCapture {
     old_proc: isize,
+    hwnd_hotkey: HWND,
+    hwnd_replace: HWND,
     hotkey: String,
+    replace_hotkey: String,
 }
 
 thread_local! {
@@ -223,11 +227,13 @@ unsafe fn add_hotkey_field(
     parent: HWND,
     dpi: u32,
     y: i32,
+    label: &str,
+    edit_id: i32,
     value: &str,
     hint: &str,
     fonts: &[HFONT; 2],
 ) -> Result<HWND, String> {
-    add_label_hint(parent, dpi, y, "快捷键", hint, fonts)?;
+    add_label_hint(parent, dpi, y, label, hint, fonts)?;
     let style = WS_CHILD.0
         | WS_VISIBLE.0
         | WS_TABSTOP.0
@@ -239,7 +245,7 @@ unsafe fn add_hotkey_field(
         value,
         style,
         WS_EX_CLIENTEDGE.0,
-        ID_EDIT_HOTKEY,
+        edit_id,
         px(20, dpi),
         y + px(20, dpi),
         px(440, dpi),
@@ -344,7 +350,7 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
 
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     let client_w = px(480, dpi);
-    let client_h = px(374, dpi);
+    let client_h = px(450, dpi);
     let mut rc = RECT {
         left: 0,
         top: 0,
@@ -395,7 +401,10 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
     CAPTURE.with(|cell| {
         *cell.borrow_mut() = Some(HotkeyCapture {
             old_proc: 0,
+            hwnd_hotkey: HWND::default(),
+            hwnd_replace: HWND::default(),
             hotkey: settings.hotkey.clone(),
+            replace_hotkey: settings.replace_hotkey.clone(),
         });
     });
 
@@ -406,14 +415,26 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
             hwnd,
             dpi,
             start_y,
+            "快捷键",
+            ID_EDIT_HOTKEY,
             &settings.hotkey,
             "点击输入框后直接按下组合键（至少包含 Ctrl、Alt、Shift 或 Win）",
+            &fonts,
+        )?;
+        let replace_hotkey_edit = add_hotkey_field(
+            hwnd,
+            dpi,
+            start_y + row_h,
+            "替换快捷键",
+            ID_EDIT_REPLACE_HOTKEY,
+            &settings.replace_hotkey,
+            "翻译结果出现后按此键，把原输入栏选区替换为译文",
             &fonts,
         )?;
         add_combo_field(
             hwnd,
             dpi,
-            start_y + row_h,
+            start_y + row_h * 2,
             "目标语言",
             &settings.target_lang,
             "选择翻译的目标语言，auto 按原文自动切换中英文方向",
@@ -422,7 +443,7 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
         add_edit_field(
             hwnd,
             dpi,
-            start_y + row_h * 2,
+            start_y + row_h * 3,
             "超时时间（毫秒）",
             ID_EDIT_TIMEOUT,
             &settings.timeout_ms.to_string(),
@@ -432,7 +453,7 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
         add_edit_field(
             hwnd,
             dpi,
-            start_y + row_h * 3,
+            start_y + row_h * 4,
             "代理端口",
             ID_EDIT_PROXY,
             &settings.proxy,
@@ -445,13 +466,20 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
             GWLP_WNDPROC,
             hotkey_edit_proc as *const () as isize,
         );
+        SetWindowLongPtrW(
+            replace_hotkey_edit,
+            GWLP_WNDPROC,
+            hotkey_edit_proc as *const () as isize,
+        );
         CAPTURE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.old_proc = old_proc;
+                state.hwnd_hotkey = hotkey_edit;
+                state.hwnd_replace = replace_hotkey_edit;
             }
         });
 
-        let btn_y = px(326, dpi);
+        let btn_y = px(402, dpi);
         let btn_w = px(84, dpi);
         let btn_h = px(30, dpi);
         let btn_style = WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32;
@@ -592,7 +620,11 @@ unsafe extern "system" fn hotkey_edit_proc(
                     let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
                     CAPTURE.with(|cell| {
                         if let Some(state) = cell.borrow_mut().as_mut() {
-                            state.hotkey = spec;
+                            if state.hwnd_replace.0 == hwnd.0 {
+                                state.replace_hotkey = spec;
+                            } else {
+                                state.hotkey = spec;
+                            }
                         }
                     });
                 }
@@ -605,13 +637,22 @@ unsafe extern "system" fn hotkey_edit_proc(
 }
 
 unsafe fn handle_save(hwnd: HWND) {
-    let hotkey = CAPTURE.with(|cell| {
+    let (hotkey, replace_hotkey) = CAPTURE.with(|cell| {
         cell.borrow()
             .as_ref()
-            .map(|state| state.hotkey.trim().to_ascii_lowercase())
+            .map(|state| {
+                (
+                    state.hotkey.trim().to_ascii_lowercase(),
+                    state.replace_hotkey.trim().to_ascii_lowercase(),
+                )
+            })
             .unwrap_or_default()
     });
     if let Err(e) = hotkey::parse_hotkey(&hotkey) {
+        show_error(hwnd, &e);
+        return;
+    }
+    if let Err(e) = hotkey::validate_distinct(&hotkey, &replace_hotkey) {
         show_error(hwnd, &e);
         return;
     }
@@ -658,6 +699,7 @@ unsafe fn handle_save(hwnd: HWND) {
     };
     let settings = Settings {
         hotkey,
+        replace_hotkey,
         target_lang,
         timeout_ms,
         proxy,

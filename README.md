@@ -13,8 +13,11 @@ Chinese text translates to English. Other languages translate to Chinese.
 Controls on the card:
 
 - **复制** copies the translation to the clipboard.
+- Press `Ctrl+Alt+G` to replace the original selection in the browser or Electron input box with the translation. The card shows this hotkey when replacement is available.
 - Drag the card to move it.
 - `Esc` or **×** closes the card.
+
+Replacement works only when the original selection was copied fresh from a real edit selection, had no surrounding whitespace removed, and was at most 5000 characters. It pastes plain text with `Ctrl+V`, so terminal apps and inputs with other paste keys are not supported. Each translation result can replace the selection once. float-trans restores the previous clipboard contents after pasting.
 
 When you trigger a translation, the program copies the selected text, reads the clipboard, and restores the previous text clipboard entry. If the selection cannot be copied, the program translates the current clipboard text instead. When both are empty, the card reports `未检测到选中文本`.
 
@@ -31,6 +34,7 @@ The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file
 ```json
 {
   "hotkey": "ctrl+alt+q",
+  "replace_hotkey": "ctrl+alt+g",
   "target_lang": "auto",
   "timeout_ms": 8000,
   "proxy": ""
@@ -40,6 +44,7 @@ The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `hotkey` | `ctrl+alt+q` | Global hotkey. Join modifiers `ctrl`, `alt`, `shift`, and `win` with `+`, then add one key: `a-z`, `0-9`, `f1-f12`, or `space`. The settings window records the combination from the keyboard. |
+| `replace_hotkey` | `ctrl+alt+g` | Global hotkey that replaces the original input selection with the translation. It must differ from `hotkey`. |
 | `target_lang` | `auto` | Target language code. The settings window offers a dropdown list with `auto`, `zh-CN`, `en`, `ja`, `ko`, `fr`, `de`, `es`, and `ru`. `auto` translates Chinese to English and other languages to Chinese. |
 | `timeout_ms` | `8000` | Timeout for one translation request, in milliseconds. |
 | `proxy` | empty | Proxy address. Enter a port such as `8000` to use `127.0.0.1:8000`, or enter `host:port` such as `127.0.0.1:8000`. When empty, float-trans tries `HTTPS_PROXY`, `HTTP_PROXY`, and then the Windows system proxy. |

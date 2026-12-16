@@ -3,6 +3,7 @@ pub mod config;
 pub mod demo;
 pub mod hotkey;
 pub mod http;
+pub mod replace;
 pub mod settings;
 pub mod translate;
 pub mod tray;

@@ -6,6 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 pub const HOTKEY_ID: i32 = 1;
+pub const REPLACE_HOTKEY_ID: i32 = 2;
 
 /// Parse a hotkey spec like "ctrl+alt+t", "shift+f2", "win+space".
 /// Returns (modifiers including MOD_NOREPEAT, virtual-key code).
@@ -84,20 +85,34 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
     }
 }
 
-/// Register the hotkey on the current thread's message queue; returns Err when taken.
-pub fn register(spec: &str, hwnd: HWND) -> Result<(), String> {
+/// Validate that two hotkey specs parse and do not resolve to the same combination.
+pub fn validate_distinct(hotkey: &str, replace_hotkey: &str) -> Result<(), String> {
+    let (mods_a, vk_a) = parse_hotkey(hotkey)?;
+    let (mods_b, vk_b) = parse_hotkey(replace_hotkey)?;
+    let mods_a = mods_a & !MOD_NOREPEAT.0;
+    let mods_b = mods_b & !MOD_NOREPEAT.0;
+    if mods_a == mods_b && vk_a == vk_b {
+        return Err(format!(
+            "快捷键冲突：hotkey 与 replace_hotkey 不能使用相同的组合（{hotkey}）"
+        ));
+    }
+    Ok(())
+}
+
+/// Register the hotkey with `id` on the current thread's message queue; returns Err when taken.
+pub fn register(id: i32, spec: &str, hwnd: HWND) -> Result<(), String> {
     let (mods, vk) = parse_hotkey(spec)?;
     unsafe {
-        RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk)
+        RegisterHotKey(hwnd, id, HOT_KEY_MODIFIERS(mods), vk)
         .map_err(|e: Win32Error| {
             format!("注册全局快捷键失败（{spec} 可能已被其他程序占用）：{e}")
         })
     }
 }
 
-/// Unregister the hotkey.
-pub fn unregister(hwnd: HWND) {
+/// Unregister the hotkey with `id`.
+pub fn unregister(id: i32, hwnd: HWND) {
     unsafe {
-        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, id);
     }
 }

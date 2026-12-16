@@ -119,6 +119,7 @@ fn missing_config_gives_defaults() {
     let _ = std::fs::remove_file(dir.join("config.json"));
     let s = load_settings(&dir.join("config.json")).unwrap();
     assert_eq!(s, Settings::default());
+    assert_eq!(s.replace_hotkey, "ctrl+alt+g");
 }
 
 #[test]
@@ -129,8 +130,26 @@ fn reads_config_overrides() {
     std::fs::write(&path, r#"{"hotkey":"shift+f2","target_lang":"en"}"#).unwrap();
     let s = load_settings(&path).unwrap();
     assert_eq!(s.hotkey, "shift+f2");
+    assert_eq!(s.replace_hotkey, "ctrl+alt+g");
     assert_eq!(s.target_lang, "en");
     assert_eq!(s.timeout_ms, Settings::default().timeout_ms);
+}
+
+#[test]
+fn rejects_same_translate_and_replace_hotkey() {
+    let dir = std::env::temp_dir().join("float-trans-test-duplicate-hotkey");
+    let path = dir.join("config.json");
+    let _ = std::fs::remove_file(&path);
+    let settings = Settings {
+        hotkey: "ctrl+alt+q".into(),
+        replace_hotkey: "ctrl+alt+q".into(),
+        ..Settings::default()
+    };
+    let err = save_settings(&path, &settings).unwrap_err();
+    assert!(err.contains("replace_hotkey"));
+    assert!(!path.exists());
+    assert!(float_trans::hotkey::validate_distinct("ctrl+alt+q", "shift+f2").is_ok());
+    assert!(float_trans::hotkey::validate_distinct("ctrl+alt+q", "q+alt+ctrl").is_err());
 }
 
 #[test]
@@ -181,6 +200,7 @@ fn saves_settings_roundtrip() {
     let path = dir.join("config.json");
     let settings = Settings {
         hotkey: "ctrl+alt+y".into(),
+        replace_hotkey: "ctrl+alt+k".into(),
         target_lang: "en".into(),
         timeout_ms: 9000,
         proxy: "127.0.0.1:8000".into(),

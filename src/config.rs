@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// Global hotkey, e.g. "ctrl+alt+t".
     pub hotkey: String,
+    /// Hotkey that replaces the original selection with the translation, e.g. "ctrl+alt+g".
+    pub replace_hotkey: String,
     /// "auto": Chinese text -> English, everything else -> zh-CN. Or an explicit code like "en", "zh-CN".
     pub target_lang: String,
     /// WinHTTP resolve/connect/send/receive timeout in milliseconds.
@@ -18,6 +20,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: "ctrl+alt+q".into(),
+            replace_hotkey: "ctrl+alt+g".into(),
             target_lang: "auto".into(),
             timeout_ms: 8000,
             proxy: String::new(),
@@ -53,6 +56,7 @@ pub fn ensure_config_file(path: &Path, settings: &Settings) -> Result<(), String
 }
 
 pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
+    crate::hotkey::validate_distinct(&settings.hotkey, &settings.replace_hotkey)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("无法创建配置目录 {}：{e}", parent.display()))?;
