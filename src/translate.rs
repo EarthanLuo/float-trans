@@ -1,4 +1,5 @@
 use crate::config::Settings;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Translation {
@@ -127,6 +128,39 @@ pub fn parse_google_response(body: &str) -> Result<(String, String), String> {
     Ok((translated, detected))
 }
 
+fn bing_target_lang(target: &str) -> &str {
+    match target {
+        "zh-CN" => "zh-Hans",
+        "zh-TW" => "zh-Hant",
+        other => other,
+    }
+}
+
+fn parse_bing_response(body: &str, fallback_source: &str) -> Result<(String, String), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("翻译服务返回了无法解析的数据：{e}"))?;
+    if let Some(message) = value.get("errorMessage").and_then(|v| v.as_str()) {
+        return Err(format!("Bing 翻译服务：{message}"));
+    }
+    let first = value
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or_else(|| "Bing 翻译服务返回格式异常".to_string())?;
+    let translated = first
+        .pointer("/translations/0/text")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "翻译服务返回格式异常：缺少译文".to_string())?;
+    if translated.trim().is_empty() {
+        return Err("翻译服务没有返回译文".to_string());
+    }
+    let detected = first
+        .pointer("/detectedLanguage/language")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(fallback_source);
+    Ok((translated.to_string(), detected.to_string()))
+}
+
 fn decode_entities(text: &str) -> String {
     text.replace("&quot;", "\"")
         .replace("&#39;", "'")
@@ -168,15 +202,19 @@ fn parse_mymemory_response(body: &str, source_lang: &str) -> Result<(String, Str
     Ok((decode_entities(translated), source_lang.to_string()))
 }
 
-#[derive(Clone, Copy)]
-enum RouteKind {
-    Google,
-    MyMemory,
+enum Route {
+    Google { url: String },
+    Bing { target: String },
+    MyMemory { url: String },
 }
 
-struct Route {
-    kind: RouteKind,
-    url: String,
+impl Route {
+    fn test_url(&self) -> &str {
+        match self {
+            Route::Google { url } | Route::MyMemory { url } => url,
+            Route::Bing { .. } => "https://www.bing.com/ttranslatev3",
+        }
+    }
 }
 
 fn map_http_error(error: String) -> String {
@@ -197,7 +235,7 @@ fn translate_with_timeout<F>(
     http: F,
 ) -> Result<Translation, String>
 where
-    F: Fn(&str, &str, u32) -> Result<String, String>,
+    F: Fn(&Route, &str, u32) -> Result<String, String>,
 {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -208,33 +246,42 @@ where
     let target = resolve_target(hint, &settings.target_lang);
     let source_guess = guess_source_lang(&source);
     let routes = [
-        Route {
-            kind: RouteKind::Google,
+        Route::Google {
             url: google_url(&target),
         },
-        Route {
-            kind: RouteKind::Google,
-            url: google_dict_alt_url(&target),
+        Route::Bing {
+            target: bing_target_lang(&target).to_string(),
         },
-        Route {
-            kind: RouteKind::Google,
-            url: legacy_google_url(&target),
-        },
-        Route {
-            kind: RouteKind::MyMemory,
+        Route::MyMemory {
             url: mymemory_url(source_guess, &target),
         },
+        Route::Google {
+            url: google_dict_alt_url(&target),
+        },
+        Route::Google {
+            url: legacy_google_url(&target),
+        },
     ];
-    let per_route_timeout = (settings.timeout_ms / routes.len() as u32)
-        .max(800)
-        .min(settings.timeout_ms);
+    let overall_deadline = Instant::now() + Duration::from_millis(settings.timeout_ms as u64 * 2);
     let mut last_error = None;
     for route in &routes {
-        match http(&route.url, &source, per_route_timeout) {
+        let remaining = overall_deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        if remaining == 0 {
+            break;
+        }
+        let route_cap = match route {
+            Route::Bing { .. } => settings.timeout_ms.saturating_mul(2),
+            _ => (settings.timeout_ms / 2).max(500),
+        };
+        let route_timeout = route_cap.min(remaining).max(1);
+        match http(route, &source, route_timeout) {
             Ok(body) => {
-                let parsed = match route.kind {
-                    RouteKind::Google => parse_google_response(&body),
-                    RouteKind::MyMemory => parse_mymemory_response(&body, source_guess),
+                let parsed = match route {
+                    Route::Google { .. } => parse_google_response(&body),
+                    Route::Bing { .. } => parse_bing_response(&body, source_guess),
+                    Route::MyMemory { .. } => parse_mymemory_response(&body, source_guess),
                 };
                 match parsed {
                     Ok((translated, detected)) => {
@@ -259,13 +306,18 @@ pub fn translate_with<F>(text: &str, settings: &Settings, http: F) -> Result<Tra
 where
     F: Fn(&str, &str) -> Result<String, String>,
 {
-    translate_with_timeout(text, settings, |url, q, _| http(url, q))
+    translate_with_timeout(text, settings, |route, q, _| http(route.test_url(), q))
 }
 
 /// Live translation through system curl, trying each route in order.
 pub fn translate(text: &str, settings: &Settings) -> Result<Translation, String> {
-    translate_with_timeout(text, settings, |url, q, timeout| {
-        crate::http::http_get(url, q, timeout, &settings.proxy)
+    translate_with_timeout(text, settings, |route, q, timeout| match route {
+        Route::Bing { target } => {
+            crate::http::bing_translate_body(q, target, timeout, &settings.proxy)
+        }
+        Route::Google { url } | Route::MyMemory { url } => {
+            crate::http::http_get(url, q, timeout, &settings.proxy)
+        }
     })
 }
 

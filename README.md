@@ -60,7 +60,7 @@ If another program already owns the configured hotkey, startup shows a dialog wi
 rustup toolchain install stable-x86_64-pc-windows-gnu
 ```
 
-- Network access to `clients5.google.com`, `translate.googleapis.com`, and `api.mymemory.translated.net`. Translation tries Google dict on `clients5.google.com`, Google dict on `translate.googleapis.com`, the older Google endpoint, then MyMemory. The configured `timeout_ms` is split across the routes. When the Google routes fail, text is sent to MyMemory. Free endpoints can return `翻译请求过于频繁` when rate limited.
+- Network access to `clients5.google.com`, `translate.googleapis.com`, `www.bing.com`, and `api.mymemory.translated.net`. Translation tries Google dict on `clients5.google.com`, Bing web translate, MyMemory, Google dict on `translate.googleapis.com`, then the older Google endpoint. Each route uses `timeout_ms`, with an overall cap of twice `timeout_ms`. When earlier routes fail, text is sent to the later providers, including MyMemory. Free endpoints can return `翻译请求过于频繁` when rate limited.
 
 ## Build
 

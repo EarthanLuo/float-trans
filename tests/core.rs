@@ -57,9 +57,30 @@ fn falls_back_to_mymemory_when_google_fails() {
     assert_eq!(t.source_lang, "en");
     assert_eq!(t.target_lang, "zh-CN");
     let urls = urls.into_inner();
-    assert_eq!(urls.len(), 4);
-    assert!(urls[3].contains("api.mymemory.translated.net/get"));
-    assert!(urls[3].contains("langpair=en%7Czh-CN"));
+    assert_eq!(urls.len(), 3);
+    assert!(urls[1].contains("bing.com/ttranslatev3"));
+    assert!(urls[2].contains("api.mymemory.translated.net/get"));
+    assert!(urls[2].contains("langpair=en%7Czh-CN"));
+}
+
+#[test]
+fn falls_back_to_bing_before_later_routes() {
+    let settings = Settings::default();
+    let urls = std::cell::RefCell::new(Vec::new());
+    let t = translate_with("Hello, world", &settings, |url, _| {
+        urls.borrow_mut().push(url.to_string());
+        if url.contains("bing.com") {
+            Ok(r#"[{"translations":[{"text":"你好，世界","to":"zh-Hans"}],"detectedLanguage":{"language":"en"}}]"#.to_string())
+        } else {
+            Err("翻译请求过于频繁，请稍后再试".into())
+        }
+    })
+    .unwrap();
+    assert_eq!(t.translated, "你好，世界");
+    assert_eq!(t.source_lang, "en");
+    let urls = urls.into_inner();
+    assert_eq!(urls.len(), 2);
+    assert!(urls[1].contains("bing.com"));
 }
 
 #[test]
@@ -78,7 +99,8 @@ fn mymemory_uses_chinese_source_for_chinese_input() {
     assert_eq!(t.translated, "Hello, world");
     assert_eq!(t.target_lang, "en");
     let urls = urls.into_inner();
-    assert!(urls[3].contains("langpair=zh-CN%7Cen"));
+    assert_eq!(urls.len(), 3);
+    assert!(urls[2].contains("langpair=zh-CN%7Cen"));
 }
 
 #[test]
@@ -96,9 +118,11 @@ fn falls_back_to_legacy_endpoint() {
     .unwrap();
     assert_eq!(t.translated, "你好，世界");
     let urls = urls.into_inner();
-    assert_eq!(urls.len(), 2);
+    assert_eq!(urls.len(), 4);
     assert!(urls[0].contains("clients5.google.com"));
-    assert!(urls[1].contains("translate.googleapis.com"));
+    assert!(urls[1].contains("bing.com"));
+    assert!(urls[2].contains("api.mymemory.translated.net"));
+    assert!(urls[3].contains("translate.googleapis.com"));
 }
 
 #[test]
