@@ -2,6 +2,15 @@
 
 All notable changes to float-trans are documented in this file.
 
+## [0.5.0] - 2026-12-18
+
+### Changed
+
+- Halved the Rust source size by consolidating duplicated UI, clipboard, HTTP, and update code paths.
+- Improved translation pipeline and response parsing speed with a bounded parse-result cache.
+- Release builds now use LTO, a single codegen unit, stripped symbols, and abort-on-panic, reducing the executable from about 1.8 MB to about 0.6 MB.
+- Reduced steady-state memory usage compared with 0.4.0.
+
 ## [0.4.0] - 2026-12-18
 
 ### Changed
