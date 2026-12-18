@@ -13,10 +13,22 @@ pub const MENU_INSTALL_UPDATE: u32 = 5;
 
 unsafe fn load_icon() -> HICON {
     let le = |i: usize| u16::from_le_bytes([ICON[i], ICON[i + 1]]);
-    if ICON.len() >= 22 && le(0) == 0 && le(2) == 1 && le(4) > 0 {
-        let size = u32::from_le_bytes([ICON[14], ICON[15], ICON[16], ICON[17]]) as usize;
-        let off = u32::from_le_bytes([ICON[18], ICON[19], ICON[20], ICON[21]]) as usize;
-        if off + size <= ICON.len() {
+    let le32 = |i: usize| u32::from_le_bytes([ICON[i], ICON[i + 1], ICON[i + 2], ICON[i + 3]]);
+    if ICON.len() >= 6 && le(0) == 0 && le(2) == 1 {
+        // Prefer the 32x32 image; fall back to the closest larger, then the closest smaller one.
+        let mut best: Option<(u32, usize, usize)> = None;
+        for i in 0..le(4) as usize {
+            let e = 6 + i * 16;
+            if e + 16 > ICON.len() { break; }
+            let edge = |b: u8| if b == 0 { 256 } else { b as u32 };
+            let edge = edge(ICON[e]).min(edge(ICON[e + 1]));
+            let rank = if edge == 32 { 0 } else if edge > 32 { edge } else { 1000 - edge };
+            let (size, off) = (le32(e + 8) as usize, le32(e + 12) as usize);
+            if off.checked_add(size).is_some_and(|end| end <= ICON.len()) && best.is_none_or(|(r, _, _)| rank < r) {
+                best = Some((rank, off, size));
+            }
+        }
+        if let Some((_, off, size)) = best {
             if let Ok(icon) = CreateIconFromResourceEx(&ICON[off..off + size], true, 0x0003_0000, 32, 32, IMAGE_FLAGS(0)) { return icon; }
         }
     }
