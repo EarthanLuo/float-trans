@@ -2,6 +2,18 @@
 
 All notable changes to float-trans are documented in this file.
 
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- The executable now carries the application icon at 16 to 256 px, so Explorer, the taskbar and Alt+Tab show it instead of the default executable icon.
+- Windows version information (file description, product name, file and product version, original filename, copyright) is embedded and shown in Explorer's file properties.
+- A dependency-free `build.rs` embeds the icon and version resource without `windres` or `rc.exe`, matching the minimal GNU toolchain used by CI.
+
+### Changed
+
+- The tray icon is picked from the multi-resolution icon set, preferring the 32x32 image.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed
