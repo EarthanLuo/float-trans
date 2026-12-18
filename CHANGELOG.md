@@ -2,6 +2,12 @@
 
 All notable changes to float-trans are documented in this file.
 
+## [0.4.0] - 2026-12-18
+
+### Changed
+
+- Maintenance release with the same features as 0.3.0. It exercises the built-in updater from an installed 0.3.0 build.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
