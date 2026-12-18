@@ -5,7 +5,10 @@ use crate::hotkey::{self, HOTKEY_ID, REPLACE_HOTKEY_ID};
 use crate::replace::{self, PendingReplace, ReplaceOutcome, ReplacePhase};
 use crate::settings;
 use crate::translate::{lang_label, translate, Translation};
-use crate::tray::{self, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE};
+use crate::tray::{
+    self, MENU_CHECK_UPDATE, MENU_INSTALL_UPDATE, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE,
+};
+use crate::update::{self, UpdateInfo};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -36,7 +39,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW,
     MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
-    HTCAPTION, HWND_TOPMOST, IDC_ARROW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
+    HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
+    MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MSG,
     SWP_NOACTIVATE, SW_HIDE, SW_SHOW, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND,
     WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN,
     WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDCLASS_STYLES, WS_EX_TOOLWINDOW,
@@ -100,6 +105,11 @@ const TIMER_COPIED: usize = 1;
 const TIMER_PREVIEW_QUIT: usize = 2;
 const TIMER_FEEDBACK: usize = 3;
 const WM_APP_REPLACE: u32 = WM_APP + 2;
+const TIMER_UPDATE_START: usize = 4;
+const TIMER_UPDATE_PERIODIC: usize = 5;
+const WM_APP_UPDATE: u32 = WM_APP + 4;
+const UPDATE_CHECK_DELAY_MS: u32 = 3000;
+const UPDATE_INTERVAL_MS: u32 = 6 * 60 * 60 * 1000;
 const MUTEX_NAME: &str = "Local\\FloatTransSingleInstance";
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
@@ -185,10 +195,30 @@ struct FooterFeedback {
     is_error: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking { manual: bool },
+    Available(UpdateInfo),
+    Updating(UpdateInfo),
+}
+
+enum UpdateEvent {
+    Checked {
+        manual: bool,
+        outcome: Result<Option<UpdateInfo>, String>,
+    },
+    Installed {
+        info: UpdateInfo,
+        outcome: Result<(), String>,
+    },
+}
+
 struct AppState {
     hwnd: HWND,
     settings: Settings,
     state: PopupState,
+    update: UpdateState,
     generation: u64,
     dpi: u32,
     width: i32,
@@ -836,39 +866,216 @@ unsafe fn handle_replace_result(hwnd: HWND, payload: *mut ReplaceResult) {
     });
 }
 
+unsafe fn show_update_message(text: &str, style: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) {
+    let message: Vec<u16> = wide(text).into_iter().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = wide("划词翻译更新")
+        .into_iter()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            HWND::default(),
+            PCWSTR(message.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            style,
+        );
+    }
+}
+
+unsafe fn prompt_update(info: &UpdateInfo) {
+    let text = format!(
+        "发现新版本 v{}（当前 v{}）\n\n是否立即下载并更新？\n更新完成后程序会自动重启。",
+        info.version,
+        update::CURRENT_VERSION
+    );
+    let message: Vec<u16> = wide(&text).into_iter().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = wide("划词翻译更新")
+        .into_iter()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        MessageBoxW(
+            HWND::default(),
+            PCWSTR(message.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    if result == IDYES {
+        unsafe { start_update_install(info.clone()) };
+    }
+}
+
+unsafe fn start_update_check(manual: bool) {
+    enum Action {
+        None,
+        Prompt(UpdateInfo),
+        Spawn(usize, Settings),
+    }
+    let action = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(st) = borrow.as_mut() else {
+            return Action::None;
+        };
+        match &st.update {
+            UpdateState::Checking { .. } | UpdateState::Updating(_) => Action::None,
+            UpdateState::Available(info) => {
+                if manual {
+                    Action::Prompt(info.clone())
+                } else {
+                    Action::None
+                }
+            }
+            UpdateState::Idle => {
+                st.update = UpdateState::Checking { manual };
+                Action::Spawn(st.hwnd.0 as usize, st.settings.clone())
+            }
+        }
+    });
+    match action {
+        Action::None => {}
+        Action::Prompt(info) => unsafe { prompt_update(&info) },
+        Action::Spawn(hwnd_raw, settings) => {
+            thread::spawn(move || {
+                let outcome = update::check_for_update(&settings);
+                match &outcome {
+                    Ok(Some(info)) => dbg_log(&format!("update check: available {}", info.tag)),
+                    Ok(None) => dbg_log("update check: up to date"),
+                    Err(e) => dbg_log(&format!("update check failed: {e}")),
+                }
+                let payload = Box::into_raw(Box::new(UpdateEvent::Checked { manual, outcome }));
+                let hwnd = HWND(hwnd_raw as *mut c_void);
+                let _ = unsafe {
+                    PostMessageW(hwnd, WM_APP_UPDATE, WPARAM(0), LPARAM(payload as isize))
+                };
+            });
+        }
+    }
+}
+
+unsafe fn start_update_install(info: UpdateInfo) {
+    let prepared = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let st = borrow.as_mut()?;
+        if !matches!(st.update, UpdateState::Available(_)) {
+            return None;
+        }
+        st.update = UpdateState::Updating(info.clone());
+        Some((st.hwnd.0 as usize, st.settings.clone()))
+    });
+    let Some((hwnd_raw, settings)) = prepared else {
+        return;
+    };
+    thread::spawn(move || {
+        let outcome = update::install_update(&info, &settings);
+        match &outcome {
+            Ok(()) => dbg_log(&format!("update installed {}", info.tag)),
+            Err(e) => dbg_log(&format!("update install failed: {e}")),
+        }
+        let payload = Box::into_raw(Box::new(UpdateEvent::Installed { info, outcome }));
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let _ = unsafe { PostMessageW(hwnd, WM_APP_UPDATE, WPARAM(0), LPARAM(payload as isize)) };
+    });
+}
+
+unsafe fn handle_update_event(hwnd: HWND, payload: *mut UpdateEvent) {
+    let event = unsafe { *Box::from_raw(payload) };
+    enum Action {
+        None,
+        Prompt(UpdateInfo),
+        Info(String),
+        Error(String),
+        Quit,
+    }
+    let action = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(st) = borrow.as_mut() else {
+            return Action::None;
+        };
+        match event {
+            UpdateEvent::Checked { manual, outcome } => match outcome {
+                Ok(Some(info)) => {
+                    st.update = UpdateState::Available(info.clone());
+                    Action::Prompt(info)
+                }
+                Ok(None) => {
+                    st.update = UpdateState::Idle;
+                    if manual {
+                        Action::Info(format!(
+                            "当前已是最新版本 v{}",
+                            update::CURRENT_VERSION
+                        ))
+                    } else {
+                        dbg_log("update check: already latest");
+                        Action::None
+                    }
+                }
+                Err(e) => {
+                    st.update = UpdateState::Idle;
+                    if manual {
+                        Action::Error(format!("检查更新失败：{e}"))
+                    } else {
+                        dbg_log(&format!("update check failed: {e}"));
+                        Action::None
+                    }
+                }
+            },
+            UpdateEvent::Installed { info, outcome } => match outcome {
+                Ok(()) => Action::Quit,
+                Err(e) => {
+                    st.update = UpdateState::Available(info);
+                    Action::Error(format!("更新失败：{e}"))
+                }
+            },
+        }
+    });
+    match action {
+        Action::None => {}
+        Action::Prompt(info) => unsafe { prompt_update(&info) },
+        Action::Info(text) => unsafe {
+            show_update_message(
+                &text,
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        },
+        Action::Error(text) => unsafe {
+            show_update_message(&text, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST)
+        },
+        Action::Quit => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+    }
+}
+
 unsafe fn show_tray_menu(hwnd: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let translate_text: Vec<u16> = "翻译选中文本"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let settings_text: Vec<u16> = "设置..."
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let quit_text: Vec<u16> = "退出".encode_utf16().chain(std::iter::once(0)).collect();
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_TRANSLATE as usize,
-            PCWSTR(translate_text.as_ptr()),
-        );
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_SETTINGS as usize,
-            PCWSTR(settings_text.as_ptr()),
-        );
+        let append = |flags: MENU_ITEM_FLAGS, id: u32, text: &str| {
+            let buf: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = AppendMenuW(menu, flags, id as usize, PCWSTR(buf.as_ptr()));
+        };
+        let update_state = STATE.with(|cell| {
+            cell.borrow().as_ref().map(|st| st.update.clone())
+        });
+        append(MF_STRING, MENU_TRANSLATE, "翻译选中文本");
+        match update_state {
+            Some(UpdateState::Available(info)) => {
+                let label = format!("发现新版本 {}，点击更新", info.tag);
+                append(MF_STRING, MENU_INSTALL_UPDATE, &label);
+            }
+            Some(UpdateState::Updating(info)) => {
+                let label = format!("正在更新到 {}...", info.tag);
+                append(MF_STRING | MF_GRAYED, MENU_INSTALL_UPDATE, &label);
+            }
+            _ => {}
+        }
+        append(MF_STRING, MENU_CHECK_UPDATE, "检查更新...");
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_QUIT as usize,
-            PCWSTR(quit_text.as_ptr()),
-        );
+        append(MF_STRING, MENU_SETTINGS, "设置...");
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        append(MF_STRING, MENU_QUIT, "退出");
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
@@ -952,10 +1159,26 @@ unsafe extern "system" fn wndproc(
                 handle_replace_result(hwnd, lparam.0 as *mut ReplaceResult);
                 LRESULT(0)
             }
+            WM_APP_UPDATE => {
+                handle_update_event(hwnd, lparam.0 as *mut UpdateEvent);
+                LRESULT(0)
+            }
             WM_COMMAND => {
                 let cmd = (wparam.0 as u32) & 0xFFFF;
                 if cmd == MENU_TRANSLATE {
                     start_translation(None);
+                } else if cmd == MENU_CHECK_UPDATE {
+                    start_update_check(true);
+                } else if cmd == MENU_INSTALL_UPDATE {
+                    let info = STATE.with(|cell| {
+                        cell.borrow().as_ref().and_then(|st| match &st.update {
+                            UpdateState::Available(info) => Some(info.clone()),
+                            _ => None,
+                        })
+                    });
+                    if let Some(info) = info {
+                        start_update_install(info);
+                    }
                 } else if cmd == MENU_SETTINGS {
                     let raw = STATE.with(|cell| {
                         cell.borrow()
@@ -992,6 +1215,12 @@ unsafe extern "system" fn wndproc(
                 } else if wparam.0 == TIMER_PREVIEW_QUIT {
                     let _ = KillTimer(hwnd, TIMER_PREVIEW_QUIT);
                     let _ = DestroyWindow(hwnd);
+                } else if wparam.0 == TIMER_UPDATE_START {
+                    let _ = KillTimer(hwnd, TIMER_UPDATE_START);
+                    let _ = SetTimer(hwnd, TIMER_UPDATE_PERIODIC, UPDATE_INTERVAL_MS, None);
+                    start_update_check(false);
+                } else if wparam.0 == TIMER_UPDATE_PERIODIC {
+                    start_update_check(false);
                 }
                 LRESULT(0)
             }
@@ -1162,6 +1391,7 @@ unsafe fn create_popup(
             preview_mode,
             replace: ReplacePhase::None,
             replace_feedback: None,
+            update: UpdateState::Idle,
             _mutex: mutex,
         };
         STATE.with(|cell| {
@@ -1255,6 +1485,8 @@ pub fn run(settings: Settings) -> Result<(), String> {
                 st.tray_added = tray_ok;
             }
         });
+        update::cleanup_backup();
+        let _ = SetTimer(hwnd, TIMER_UPDATE_START, UPDATE_CHECK_DELAY_MS, None);
         message_loop();
         cleanup_after_loop();
         Ok(())

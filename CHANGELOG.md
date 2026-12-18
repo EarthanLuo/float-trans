@@ -2,6 +2,15 @@
 
 All notable changes to float-trans are documented in this file.
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- Automatic check of the latest GitHub Release on startup (after a short delay) and every 6 hours.
+- Update prompt with one-click download of the release `float-trans.exe`, in-place executable replacement, and automatic restart into the new version. The previous executable is restored if writing or restarting fails.
+- Tray menu entries **检查更新...** and **发现新版本 vX.Y.Z，点击更新** when a newer release is available.
+- `--wait-for-pid <pid>` startup flag used by the restarted process to wait for its predecessor.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

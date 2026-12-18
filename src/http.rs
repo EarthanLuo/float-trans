@@ -181,6 +181,133 @@ pub fn http_get(url: &str, text: &str, timeout_ms: u32, proxy: &str) -> Result<S
     Ok(body.to_string())
 }
 
+fn update_user_agent() -> String {
+    format!("float-trans/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Follow redirects to a GitHub release page and return the effective URL via curl's `url_effective`.
+/// stdout carries `url_effective` then `http_code`, separated by a newline; the body goes to NUL.
+pub fn http_get_effective_url(url: &str, timeout_ms: u32, proxy: &str) -> Result<String, String> {
+    if timeout_ms == 0 {
+        return Err("超时时间必须大于 0".to_string());
+    }
+    if !url.starts_with("https://") {
+        return Err("更新地址必须使用 HTTPS".to_string());
+    }
+    let max_time = format!("{:.1}", timeout_ms as f64 / 1000.0);
+    let mut cmd = Command::new("curl.exe");
+    cmd.arg("-sS")
+        .arg("-L")
+        .arg("--max-time")
+        .arg(&max_time)
+        .arg("-A")
+        .arg(update_user_agent())
+        .arg("-o")
+        .arg("NUL")
+        .arg("--write-out")
+        .arg("%{url_effective}\n%{http_code}")
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(proxy) = resolve_proxy(proxy) {
+        cmd.arg("--proxy").arg(format!("http://{proxy}"));
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("无法启动系统 curl.exe：{e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if detail.contains("timed out") || detail.contains("(28)") {
+            return Err("检查更新超时，请检查网络或代理".to_string());
+        }
+        if detail.is_empty() {
+            return Err(format!(
+                "检查更新失败（curl 退出码 {:?}）",
+                output.status.code()
+            ));
+        }
+        return Err(format!("检查更新失败：{detail}"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (effective, status) = stdout
+        .rsplit_once('\n')
+        .ok_or_else(|| "检查更新失败：响应为空".to_string())?;
+    let effective = effective.trim();
+    let status: u32 = status
+        .trim()
+        .parse()
+        .map_err(|_| "检查更新失败：无法读取响应状态".to_string())?;
+    if status == 404 {
+        return Err("未找到可用的 GitHub Release".to_string());
+    }
+    if status != 200 {
+        return Err(format!("检查更新失败（HTTP {status}）"));
+    }
+    if effective.is_empty() {
+        return Err("检查更新失败：无法确定最新版本地址".to_string());
+    }
+    Ok(effective.to_string())
+}
+
+/// Download `url` to `dest` through curl.exe. Removes a partial file on any failure.
+pub fn http_download(url: &str, dest: &Path, timeout_ms: u32, proxy: &str) -> Result<(), String> {
+    if timeout_ms == 0 {
+        return Err("超时时间必须大于 0".to_string());
+    }
+    if !url.starts_with("https://") {
+        return Err("更新地址必须使用 HTTPS".to_string());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建更新目录 {}：{e}", parent.display()))?;
+    }
+    let _ = std::fs::remove_file(dest);
+    let max_time = format!("{:.1}", timeout_ms as f64 / 1000.0);
+    let mut cmd = Command::new("curl.exe");
+    cmd.arg("-sS")
+        .arg("-L")
+        .arg("--fail")
+        .arg("--max-time")
+        .arg(&max_time)
+        .arg("-A")
+        .arg(update_user_agent())
+        .arg("-o")
+        .arg(dest)
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(proxy) = resolve_proxy(proxy) {
+        cmd.arg("--proxy").arg(format!("http://{proxy}"));
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("无法启动系统 curl.exe：{e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(dest);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if detail.contains("timed out") || detail.contains("(28)") {
+            return Err("下载更新超时，请检查网络或代理".to_string());
+        }
+        if detail.is_empty() {
+            return Err(format!(
+                "下载更新失败（curl 退出码 {:?}）",
+                output.status.code()
+            ));
+        }
+        return Err(format!("下载更新失败：{detail}"));
+    }
+    let len = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        let _ = std::fs::remove_file(dest);
+        return Err("下载更新失败：文件为空".to_string());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct BingSession {
     cookie: String,

@@ -16,6 +16,8 @@ const ICON: &[u8] = include_bytes!("../assets/icon.ico");
 pub const MENU_TRANSLATE: u32 = 1;
 pub const MENU_QUIT: u32 = 2;
 pub const MENU_SETTINGS: u32 = 3;
+pub const MENU_CHECK_UPDATE: u32 = 4;
+pub const MENU_INSTALL_UPDATE: u32 = 5;
 
 unsafe fn load_icon() -> HICON {
     unsafe {

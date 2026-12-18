@@ -6,6 +6,9 @@ use float_trans::hotkey::{key_name, parse_hotkey};
 use float_trans::translate::{
     google_url, lang_label, parse_google_response, resolve_target, translate_with,
 };
+use float_trans::update::{
+    apply_update_with, evaluate_latest, is_valid_pe, parse_version, tag_from_release_url,
+};
 
 const MOCK_BODY: &str = r#"[[["你好，世界","Hello, world",null,null,10]],null,"en",null,null,null,1,[],[["en"],null,[1],["en"]]]"#;
 
@@ -314,4 +317,135 @@ fn render_lines_for_result() {
     let lines = float_trans::ui::render_lines(&state);
     assert!(lines[0].contains("EN") && lines[0].contains("中文"));
     assert!(lines.iter().any(|l| l == "你好，世界"));
+}
+
+fn update_test_dir(name: &str) -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "float-trans-update-test-{}-{name}-{seq}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn parses_and_orders_versions() {
+    let newer = parse_version("v0.4.0").unwrap();
+    let older = parse_version("0.3.9").unwrap();
+    assert!(newer > older);
+    assert_eq!(parse_version(" V1.20.3 ").unwrap().to_string(), "1.20.3");
+    assert!(parse_version("v1.2").is_none());
+    assert!(parse_version("abc").is_none());
+    assert!(parse_version("0.4.0-rc1").is_none());
+}
+
+#[test]
+fn extracts_release_tag_from_url() {
+    assert_eq!(
+        tag_from_release_url("https://github.com/EarthanLuo/float-trans/releases/tag/v0.4.0"),
+        Some("v0.4.0".to_string())
+    );
+    assert_eq!(
+        tag_from_release_url(
+            "https://github.com/EarthanLuo/float-trans/releases/tag/v0.4.0?foo=bar"
+        ),
+        Some("v0.4.0".to_string())
+    );
+    assert_eq!(
+        tag_from_release_url("https://github.com/EarthanLuo/float-trans/releases/latest"),
+        None
+    );
+}
+
+#[test]
+fn evaluates_latest_release() {
+    let info = evaluate_latest(
+        "0.3.0",
+        "https://github.com/EarthanLuo/float-trans/releases/tag/v0.4.0",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(info.version, "0.4.0");
+    assert_eq!(info.tag, "v0.4.0");
+    assert!(
+        info.download_url
+            .ends_with("/releases/download/v0.4.0/float-trans.exe")
+    );
+    let same = "https://github.com/EarthanLuo/float-trans/releases/tag/v0.4.0";
+    assert!(evaluate_latest("0.4.0", same).unwrap().is_none());
+    assert!(evaluate_latest("0.5.0", same).unwrap().is_none());
+    assert!(
+        evaluate_latest(
+            "0.3.0",
+            "https://github.com/EarthanLuo/float-trans/releases/tag/v1.2"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn validates_pe_header() {
+    let mut head = vec![0u8; 128];
+    head[0..2].copy_from_slice(b"MZ");
+    head[0x3C..0x40].copy_from_slice(&64u32.to_le_bytes());
+    head[64..68].copy_from_slice(b"PE\0\0");
+    assert!(is_valid_pe(&head));
+    head[64..68].copy_from_slice(b"NE\0\0");
+    assert!(!is_valid_pe(&head));
+    let mut wrong_magic = vec![0u8; 128];
+    wrong_magic[0..2].copy_from_slice(b"ZM");
+    assert!(!is_valid_pe(&wrong_magic));
+    assert!(!is_valid_pe(&[0u8; 32]));
+}
+
+#[test]
+fn apply_update_swaps_exe_and_keeps_backup() {
+    let dir = update_test_dir("apply-ok");
+    let current = dir.join("float-trans.exe");
+    let downloaded = dir.join("new.exe");
+    std::fs::write(&current, b"old").unwrap();
+    std::fs::write(&downloaded, b"new").unwrap();
+    let spawned = std::cell::RefCell::new(None);
+    apply_update_with(&current, &downloaded, 4242, |exe, pid| {
+        *spawned.borrow_mut() = Some((exe.to_path_buf(), pid));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&current).unwrap(), b"new");
+    assert_eq!(std::fs::read(dir.join("float-trans.exe.old")).unwrap(), b"old");
+    let spawned = spawned.into_inner().unwrap();
+    assert_eq!(spawned.0, current);
+    assert_eq!(spawned.1, 4242);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_update_restores_exe_when_spawn_fails() {
+    let dir = update_test_dir("apply-spawn-fail");
+    let current = dir.join("float-trans.exe");
+    let downloaded = dir.join("new.exe");
+    std::fs::write(&current, b"old").unwrap();
+    std::fs::write(&downloaded, b"new").unwrap();
+    let err = apply_update_with(&current, &downloaded, 1, |_, _| Err("无法启动".into()))
+        .unwrap_err();
+    assert_eq!(err, "无法启动");
+    assert_eq!(std::fs::read(&current).unwrap(), b"old");
+    assert!(!dir.join("float-trans.exe.old").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_update_restores_exe_when_copy_fails() {
+    let dir = update_test_dir("apply-copy-fail");
+    let current = dir.join("float-trans.exe");
+    let downloaded = dir.join("missing.exe");
+    std::fs::write(&current, b"old").unwrap();
+    let err = apply_update_with(&current, &downloaded, 1, |_, _| Ok(())).unwrap_err();
+    assert!(err.contains("无法写入新版本程序"));
+    assert_eq!(std::fs::read(&current).unwrap(), b"old");
+    assert!(!dir.join("float-trans.exe.old").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

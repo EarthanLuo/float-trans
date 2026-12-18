@@ -51,6 +51,14 @@ The first launch creates `%USERPROFILE%\.float-trans\config.json`. Edit the file
 
 If another program already owns the configured hotkey, startup shows a dialog with the config file path. Pick another `hotkey` value and restart. A hotkey change in the settings window is registered immediately. When the new combination is already taken, the window shows an error and keeps the old hotkey.
 
+## Updating
+
+On startup and every 6 hours, float-trans checks the latest GitHub Release of the repository. When a release newer than the running version exists, a dialog shows the new version and asks whether to update now. Choose **是** to download `float-trans.exe` from the release, replace the running executable, and restart into the new version. Choose **否** to keep using the current version; the tray menu keeps **发现新版本 vX.Y.Z，点击更新** available for later.
+
+The tray menu always offers **检查更新...** to check immediately and reports when the app is already up to date or when the check fails. The update replaces the running executable in place, so the program directory must be writable. If the new executable cannot be written or restarted, the previous executable is restored and the error is shown. The previous executable stays beside it as `float-trans.exe.old` until the restarted copy removes it.
+
+The check follows the `https://github.com/EarthanLuo/float-trans/releases/latest` redirect and downloads the `float-trans.exe` asset attached to that release. Downloads use the configured timeout (at least 30 seconds) and proxy settings.
+
 ## Requirements
 
 - Windows 10 version 1803 or later. float-trans uses the built-in `curl.exe` for HTTPS requests.
@@ -98,5 +106,6 @@ Run these commands with `cargo run -- <flag>`.
 - `--once "text"`: translate text, print the result to stdout, and exit.
 - `--preview "text" --seconds 4`: show the card with a live translation, then exit after the given number of seconds. This mode skips the single-instance check and tray icon.
 - `--quit`: ask the running instance to exit cleanly and remove its tray icon.
+- `--wait-for-pid <pid>`: wait for the given process to exit before starting. The built-in updater passes its own pid so the restarted copy takes over the single-instance lock and removes `float-trans.exe.old`.
 
 Verification screenshots and local automation scripts stay in `verify/`, which is excluded from version control.

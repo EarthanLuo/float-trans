@@ -14,6 +14,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let config_path = default_config_path();
 
+    if let Some(raw_pid) = arg_value(&args, "--wait-for-pid") {
+        if let Ok(pid) = raw_pid.parse::<u32>() {
+            float_trans::update::wait_for_process_exit(pid);
+        }
+    }
+
     if args.iter().any(|a| a == "--quit") {
         use float_trans::tray::MENU_QUIT;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
