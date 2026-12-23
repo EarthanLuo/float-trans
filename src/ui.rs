@@ -107,7 +107,7 @@ struct AppState {
     hwnd: HWND, settings: Settings, state: PopupState, update: UpdateState, generation: u64, dpi: u32,
     width: i32, pos_x: i32, pos_y: i32, work: RECT, fonts: Fonts, tray_added: bool, preview_mode: bool,
     replace: ReplacePhase, replace_feedback: Option<FooterFeedback>, _mutex: Option<HANDLE>,
-    theme: Theme, hover: Hover, tracking_mouse: bool, dwm_round: bool,
+    theme: Theme, hover: Hover, tracking_mouse: bool, dwm_round: bool, hotkeys_suspended: bool,
 }
 impl Drop for AppState {
     fn drop(&mut self) {
@@ -780,7 +780,7 @@ unsafe fn create_popup(settings: Settings, preview_mode: bool, mutex: Option<HAN
         hwnd, settings, state: PopupState::Hidden, generation: 0, dpi, width: px(420, dpi), pos_x: 0, pos_y: 0,
         work: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, fonts: Fonts::create(dpi), tray_added: false,
         preview_mode, replace: ReplacePhase::None, replace_feedback: None, update: UpdateState::Idle, _mutex: mutex,
-        theme: t, hover: Hover::None, tracking_mouse: false, dwm_round,
+        theme: t, hover: Hover::None, tracking_mouse: false, dwm_round, hotkeys_suspended: false,
     }));
     Ok(hwnd)
 }
@@ -845,24 +845,57 @@ pub fn preview(text: &str, settings: Settings, seconds: u32) -> Result<(), Strin
 pub(crate) fn current_settings() -> Settings {
     STATE.with(|cell| cell.borrow().as_ref().map(|st| st.settings.clone()).unwrap_or_default())
 }
+fn register_hotkeys(hwnd: HWND, settings: &Settings) -> Result<(), String> {
+    hotkey::register(HOTKEY_ID, &settings.hotkey, hwnd)?;
+    if let Err(e) = hotkey::register(REPLACE_HOTKEY_ID, &settings.replace_hotkey, hwnd) {
+        hotkey::unregister(HOTKEY_ID, hwnd);
+        return Err(e);
+    }
+    Ok(())
+}
+/// The settings window records key presses in its hotkey fields, so the app's own global hotkeys are
+/// unregistered while it is open; otherwise pressing a currently registered combination would trigger
+/// the hotkey instead of reaching the field.
+pub(crate) fn set_settings_window_open(open: bool) {
+    let info = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let st = borrow.as_mut()?;
+        if st.hotkeys_suspended == open { return None; }
+        st.hotkeys_suspended = open;
+        Some((st.hwnd, st.settings.clone()))
+    });
+    let Some((hwnd, settings)) = info else { return; };
+    if open {
+        hotkey::unregister(HOTKEY_ID, hwnd);
+        hotkey::unregister(REPLACE_HOTKEY_ID, hwnd);
+    } else if let Err(e) = register_hotkeys(hwnd, &settings) {
+        dbg_log(&format!("resume hotkeys failed: {e}"));
+        message_box(&format!("{e}\n请在设置中重新选择快捷键。"), "划词翻译", MB_OK | MB_ICONERROR);
+    }
+}
 pub(crate) fn apply_settings(new_settings: Settings) -> Result<(), String> {
-    let (hwnd, old) = STATE.with(|cell| {
+    let (hwnd, old, suspended) = STATE.with(|cell| {
         let borrow = cell.borrow();
         let st = borrow.as_ref().ok_or_else(|| "应用尚未初始化".to_string())?;
-        Ok::<_, String>((st.hwnd, st.settings.clone()))
+        Ok::<_, String>((st.hwnd, st.settings.clone(), st.hotkeys_suspended))
     })?;
+    if suspended {
+        register_hotkeys(hwnd, &new_settings)?;
+        hotkey::unregister(HOTKEY_ID, hwnd);
+        hotkey::unregister(REPLACE_HOTKEY_ID, hwnd);
+    }
     let translate_changed = new_settings.hotkey != old.hotkey;
     let replace_changed = new_settings.replace_hotkey != old.replace_hotkey;
-    if translate_changed { hotkey::unregister(HOTKEY_ID, hwnd); }
-    if replace_changed { hotkey::unregister(REPLACE_HOTKEY_ID, hwnd); }
-    if translate_changed {
+    if !suspended && translate_changed { hotkey::unregister(HOTKEY_ID, hwnd); }
+    if !suspended && replace_changed { hotkey::unregister(REPLACE_HOTKEY_ID, hwnd); }
+    if !suspended && translate_changed {
         if let Err(e) = hotkey::register(HOTKEY_ID, &new_settings.hotkey, hwnd) {
             let _ = hotkey::register(HOTKEY_ID, &old.hotkey, hwnd);
             if replace_changed { let _ = hotkey::register(REPLACE_HOTKEY_ID, &old.replace_hotkey, hwnd); }
             return Err(e);
         }
     }
-    if replace_changed {
+    if !suspended && replace_changed {
         if let Err(e) = hotkey::register(REPLACE_HOTKEY_ID, &new_settings.replace_hotkey, hwnd) {
             if translate_changed {
                 hotkey::unregister(HOTKEY_ID, hwnd);

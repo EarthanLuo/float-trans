@@ -208,6 +208,7 @@ unsafe fn create_window(app_hwnd: HWND, settings: &Settings) -> Result<HWND, Str
     })();
     if let Err(e) = result { let _ = DestroyWindow(hwnd); return Err(e); }
     apply_theme(hwnd);
+    ui::set_settings_window_open(true);
     Ok(hwnd)
 }
 unsafe fn cleanup_window_error(fonts: [HFONT; 3], msg: String) -> String {
@@ -484,6 +485,7 @@ unsafe extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             COMBO_CODES.with(|c| c.borrow_mut().clear());
             COMBO_SUB.with(|c| { c.borrow_mut().take(); });
             BUTTONS.with(|c| c.borrow_mut().clear());
+            ui::set_settings_window_open(false);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
