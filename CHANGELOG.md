@@ -2,6 +2,24 @@
 
 All notable changes to float-trans are documented in this file.
 
+## [0.7.0] - 2026-12-23
+
+### Added
+
+- The floating card and the settings window follow the Windows light/dark app theme and switch live when the theme changes.
+- The card has rounded corners, a drop shadow, pill copy/close buttons with hover states, and a boxed source region.
+- The settings window has themed colors, custom field borders with focus highlight, owner-draw Save/Cancel buttons, and a themed target-language dropdown.
+
+### Changed
+
+- Setting `FLOAT_TRANS_THEME=dark|light` overrides the detected system theme for testing.
+- The release executable is about 0.7 MB.
+
+### Fixed
+
+- Global hotkeys are released while the settings window is open, so recording a combination that is already registered no longer opens the card and leaves the hotkey field unresponsive.
+- The window class and title strings now include the terminating null, so `FindWindow` and `--quit` work reliably.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added
