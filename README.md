@@ -1,6 +1,6 @@
 # float-trans
 
-Select text in any Windows application and press `Ctrl+Alt+Q`. A floating card near the cursor shows the original text and its translation. float-trans is a native Win32 program written in Rust. It needs no runtime and the release executable is about 0.6 MB.
+Select text in any Windows application and press `Ctrl+Alt+Q`. A floating card near the cursor shows the original text and its translation. float-trans is a native Win32 program written in Rust. It needs no runtime and the release executable is about 0.7 MB. The card and the settings window follow the Windows light/dark app theme and switch live when the theme changes.
 
 ## Usage
 

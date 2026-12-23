@@ -6,6 +6,7 @@ pub mod hotkey;
 pub mod http;
 pub mod replace;
 pub mod settings;
+pub mod theme;
 pub mod translate;
 pub mod tray;
 pub mod ui;

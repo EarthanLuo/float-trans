@@ -1,11 +1,12 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-use crate::{clipboard, config::Settings, hotkey::{self, HOTKEY_ID, REPLACE_HOTKEY_ID}, replace::{self, PendingReplace, ReplaceOutcome, ReplacePhase}, settings, translate::{lang_cow, lang_label, translate, Translation}, tray::{self, MENU_CHECK_UPDATE, MENU_INSTALL_UPDATE, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE}, update::{self, UpdateInfo}};
+use crate::{clipboard, config::Settings, hotkey::{self, HOTKEY_ID, REPLACE_HOTKEY_ID}, replace::{self, PendingReplace, ReplaceOutcome, ReplacePhase}, settings, theme::{self, Theme}, translate::{lang_cow, lang_label, translate, Translation}, tray::{self, MENU_CHECK_UPDATE, MENU_INSTALL_UPDATE, MENU_QUIT, MENU_SETTINGS, MENU_TRANSLATE}, update::{self, UpdateInfo}};
 use std::{cell::RefCell, ffi::c_void, mem::size_of, sync::OnceLock, thread, time::{Duration, Instant}};
 use windows::{core::PCWSTR, Win32::Foundation::{CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}};
-use windows::Win32::Graphics::Gdi::{BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DRAW_TEXT_FORMAT, HBRUSH, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO, PAINTSTRUCT, SRCCOPY, TRANSPARENT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DRAW_TEXT_FORMAT, HBRUSH, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT};
 use windows::Win32::System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW};
-use windows::Win32::UI::{HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2}, Input::KeyboardAndMouse::{ReleaseCapture, SetFocus}};
-use windows::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE, SW_HIDE, SW_SHOW, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDCLASS_STYLES, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP};
+use windows::Win32::UI::{HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2}, Input::KeyboardAndMouse::{ReleaseCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT}};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, KillTimer, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE, SW_HIDE, SW_SHOW, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WNDCLASS_STYLES, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PopupState { Hidden, Loading { source: String }, Result { translation: Translation, copied: bool }, Error { source: String, message: String } }
@@ -63,10 +64,6 @@ const WM_APP_UPDATE: u32 = WM_APP + 4;
 const UPDATE_CHECK_DELAY_MS: u32 = 3000;
 const UPDATE_INTERVAL_MS: u32 = 6 * 60 * 60 * 1000;
 const MUTEX_NAME: &str = "Local\\FloatTransSingleInstance";
-const fn rgb(r: u32, g: u32, b: u32) -> u32 { r | (g << 8) | (b << 16) }
-const C_BG: u32 = 0xFFFFFF;
-const C_BORDER: u32 = rgb(0xD0, 0xD7, 0xDE); const C_MUTED: u32 = rgb(0x6B, 0x72, 0x80); const C_SOURCE: u32 = rgb(0x57, 0x60, 0x6A);
-const C_TEXT: u32 = rgb(0x1F, 0x23, 0x28); const C_ACCENT: u32 = rgb(0x25, 0x63, 0xEB); const C_SEP: u32 = rgb(0xE5, 0xE7, 0xEB); const C_ERROR: u32 = rgb(0xB4, 0x23, 0x18);
 
 struct Fonts { header: HFONT, source: HFONT, translation: HFONT, button: HFONT }
 impl Fonts {
@@ -76,7 +73,7 @@ impl Fonts {
             unsafe { CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 0, 0, PCWSTR(face.as_ptr())) }
         }
         let h = |px: i32| -((px * dpi as i32) / 96).max(1);
-        Self { header: make(h(11), 600), source: make(h(12), 400), translation: make(h(16), 400), button: make(h(12), 400) }
+        Self { header: make(h(11), 600), source: make(h(12), 400), translation: make(h(16), 600), button: make(h(12), 600) }
     }
 }
 impl Drop for Fonts {
@@ -85,9 +82,21 @@ impl Drop for Fonts {
     }
 }
 struct Layout {
-    height: i32, header_y: i32, source_y: i32, sep_y: i32, body_y: i32,
-    copy_rect: Option<RECT>, close_rect: RECT, footer_y: Option<i32>,
+    height: i32,
+    copy_rect: Option<RECT>, close_rect: RECT,
+    source_rect: Option<RECT>, source_text_rect: Option<RECT>,
+    body_rect: RECT, footer_y: Option<i32>,
     source_text: String, body_text: String, footer: Option<(String, bool)>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hover { None, Copy, Close }
+impl Layout {
+    fn hover_at(&self, pt: POINT) -> Hover {
+        let inside = |r: &RECT| pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom;
+        if self.copy_rect.is_some_and(|r| inside(&r)) { Hover::Copy }
+        else if inside(&self.close_rect) { Hover::Close }
+        else { Hover::None }
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct FooterFeedback { text: String, is_error: bool }
@@ -98,6 +107,7 @@ struct AppState {
     hwnd: HWND, settings: Settings, state: PopupState, update: UpdateState, generation: u64, dpi: u32,
     width: i32, pos_x: i32, pos_y: i32, work: RECT, fonts: Fonts, tray_added: bool, preview_mode: bool,
     replace: ReplacePhase, replace_feedback: Option<FooterFeedback>, _mutex: Option<HANDLE>,
+    theme: Theme, hover: Hover, tracking_mouse: bool, dwm_round: bool,
 }
 impl Drop for AppState {
     fn drop(&mut self) {
@@ -119,9 +129,10 @@ fn dbg_log(message: &str) {
 }
 fn px(v: i32, dpi: u32) -> i32 { (v * dpi as i32) / 96 }
 fn wide(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
+fn wide_z(text: &str) -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() }
 fn taskbar_created_message() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| { let name = wide("TaskbarCreated"); unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) } })
+    *ID.get_or_init(|| { let name = wide_z("TaskbarCreated"); unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) } })
 }
 fn footer_feedback(st: &AppState) -> Option<(String, bool)> {
     if let Some(f) = &st.replace_feedback { return Some((f.text.clone(), f.is_error)); }
@@ -137,12 +148,12 @@ fn clear_replace_state(st: &mut AppState) {
     st.replace_feedback = None;
     unsafe { let _ = KillTimer(st.hwnd, TIMER_FEEDBACK); }
 }
-fn body_info<'a>(state: &'a PopupState, fonts: &Fonts) -> (&'a str, u32, HFONT) {
+fn body_info<'a>(state: &'a PopupState, fonts: &Fonts, theme: &Theme) -> (&'a str, u32, HFONT) {
     match state {
-        PopupState::Result { translation, .. } => (&translation.translated, C_TEXT, fonts.translation),
-        PopupState::Error { message, .. } => (message, C_ERROR, fonts.source),
-        PopupState::Loading { .. } => ("翻译中…", C_MUTED, fonts.translation),
-        PopupState::Hidden => ("", C_TEXT, fonts.translation),
+        PopupState::Result { translation, .. } => (&translation.translated, theme.text, fonts.translation),
+        PopupState::Error { message, .. } => (message, theme.error, fonts.source),
+        PopupState::Loading { .. } => ("翻译中…", theme.muted, fonts.translation),
+        PopupState::Hidden => ("", theme.text, fonts.translation),
     }
 }
 unsafe fn text_size(hdc: HDC, font: HFONT, text: &str, max_width: i32) -> (i32, i32) {
@@ -167,42 +178,71 @@ unsafe fn draw_text(hdc: HDC, font: HFONT, color: u32, text: &str, rect: RECT, f
     DrawTextW(hdc, &mut buf, &mut r, flags);
     SelectObject(hdc, old);
 }
+unsafe fn round_rect(hdc: HDC, rect: &RECT, radius: i32, fill: u32, border: u32) {
+    let brush = CreateSolidBrush(COLORREF(fill));
+    let pen = CreatePen(PS_SOLID, 1, COLORREF(border));
+    let old_brush = SelectObject(hdc, brush);
+    let old_pen = SelectObject(hdc, pen);
+    let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius * 2, radius * 2);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    let _ = DeleteObject(brush);
+    let _ = DeleteObject(pen);
+}
+unsafe fn stroke_round_rect(hdc: HDC, rect: &RECT, radius: i32, color: u32) {
+    let pen = CreatePen(PS_SOLID, 1, COLORREF(color));
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius * 2, radius * 2);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    let _ = DeleteObject(pen);
+}
 unsafe fn compute_layout(hdc: HDC, st: &AppState) -> Layout {
     let dpi = st.dpi;
     let pad = px(16, dpi);
-    let gap = px(8, dpi);
+    let top = px(12, dpi);
     let content_w = st.width - pad * 2;
-    let header_y = pad;
-    let (cw, ch) = text_size(hdc, st.fonts.button, "×", px(40, dpi));
-    let btn_h = ch.max(px(16, dpi)) + px(8, dpi);
-    let close_rect = RECT { left: st.width - pad - cw - px(14, dpi), top: header_y, right: st.width - pad, bottom: header_y + btn_h };
+    let btn_h = px(26, dpi);
+    let close_rect = RECT { left: st.width - pad - px(28, dpi), top, right: st.width - pad, bottom: top + btn_h };
     let mut copy_rect = None;
     if let PopupState::Result { copied, .. } = &st.state {
         let label = if *copied { "已复制" } else { "复制" };
         let (bw, _) = text_size(hdc, st.fonts.button, label, px(80, dpi));
-        copy_rect = Some(RECT { left: close_rect.left - px(8, dpi) - (bw + px(14, dpi)), top: header_y, right: close_rect.left - px(8, dpi), bottom: header_y + btn_h });
+        let bw = (bw + px(22, dpi)).max(px(44, dpi));
+        copy_rect = Some(RECT { left: close_rect.left - px(6, dpi) - bw, top, right: close_rect.left - px(6, dpi), bottom: top + btn_h });
     }
-    let mut y = header_y + px(22, dpi);
+    let mut y = top + btn_h;
     let src_text = source_text(&st.state);
-    let source_y;
-    if src_text.is_empty() { source_y = y; } else {
-        y += gap;
-        source_y = y;
-        let (_, sh) = text_size(hdc, st.fonts.source, &src_text, content_w);
-        y += sh.min(px(18, dpi) * 4);
+    let mut source_rect = None;
+    let mut source_text_rect = None;
+    if !src_text.is_empty() {
+        let box_pad_x = px(12, dpi);
+        let box_pad_y = px(9, dpi);
+        let inner_w = (content_w - box_pad_x * 2).max(px(40, dpi));
+        let (_, sh) = text_size(hdc, st.fonts.source, &src_text, inner_w);
+        let inner_h = sh.min(px(18, dpi) * 4);
+        let frame = RECT { left: pad, top: y + px(10, dpi), right: st.width - pad, bottom: y + px(10, dpi) + inner_h + box_pad_y * 2 };
+        source_text_rect = Some(RECT { left: frame.left + box_pad_x, top: frame.top + box_pad_y, right: frame.right - box_pad_x, bottom: frame.top + box_pad_y + inner_h });
+        source_rect = Some(frame);
+        y = frame.bottom;
     }
-    let sep_y = y + gap;
-    y = sep_y + px(10, dpi);
+    y += if source_rect.is_some() { px(12, dpi) } else { px(10, dpi) };
     let body_y = y;
-    let (body_ref, _, body_font) = body_info(&st.state, &st.fonts);
+    let (body_ref, _, body_font) = body_info(&st.state, &st.fonts, &st.theme);
     let body_text = body_ref.to_string();
     let (_, bh) = text_size(hdc, body_font, &body_text, content_w);
     let footer = footer_feedback(st);
     let footer_h = px(18, dpi);
-    let extra = if footer.is_some() { px(6, dpi) + footer_h } else { 0 };
-    let height = (body_y + bh + extra + pad).clamp(px(96, dpi), px(560, dpi));
-    let footer_y = footer.as_ref().map(|_| (height - pad - footer_h).max(0));
-    Layout { height, header_y, source_y, sep_y, body_y, copy_rect, close_rect, footer_y, source_text: src_text, body_text, footer }
+    let extra = if footer.is_some() { px(8, dpi) + footer_h } else { 0 };
+    let height = (body_y + bh + extra + pad).clamp(px(88, dpi), px(600, dpi));
+    let footer_y = footer.as_ref().map(|_| (height - pad - footer_h).max(body_y));
+    let body_bottom = footer_y.map(|fy| fy - px(6, dpi)).unwrap_or(height - pad).max(body_y + px(18, dpi));
+    Layout {
+        height, copy_rect, close_rect, source_rect, source_text_rect,
+        body_rect: RECT { left: pad, top: body_y, right: pad + content_w, bottom: body_bottom },
+        footer_y, source_text: src_text, body_text, footer,
+    }
 }
 unsafe fn paint(hwnd: HWND, st: &AppState) {
     let mut ps = PAINTSTRUCT::default();
@@ -213,39 +253,47 @@ unsafe fn paint(hwnd: HWND, st: &AppState) {
     let mem = CreateCompatibleDC(hdc);
     let bmp = CreateCompatibleBitmap(hdc, w, h);
     let old_bmp = SelectObject(mem, bmp);
-    fill(mem, &client, C_BG);
+    let t = st.theme;
+    fill(mem, &client, t.bg);
     SetBkMode(mem, TRANSPARENT);
     let layout = compute_layout(mem, st);
     let dpi = st.dpi;
     let pad = px(16, dpi);
-    let content_w = st.width - pad * 2;
     let header_label = match &st.state {
         PopupState::Result { translation, .. } => format!("{} → {}", lang_label(&translation.source_lang), lang_label(&translation.target_lang)),
         _ => "划词翻译".to_string(),
     };
-    let header_right = layout.copy_rect.map(|r| r.left).unwrap_or(layout.close_rect.left) - px(8, dpi);
-    draw_text(mem, st.fonts.header, C_MUTED, &header_label, RECT { left: pad, top: layout.header_y, right: pad + (header_right - pad).max(px(40, dpi)), bottom: layout.header_y + px(22, dpi) }, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-    let draw_button = |text: &str, rect: RECT| draw_text(mem, st.fonts.button, C_ACCENT, text, rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    let header_right = layout.copy_rect.map(|r| r.left).unwrap_or(layout.close_rect.left) - px(6, dpi);
+    let header_rect = RECT { left: pad, top: layout.close_rect.top, right: header_right.max(pad + px(40, dpi)), bottom: layout.close_rect.bottom };
+    draw_text(mem, st.fonts.header, t.muted, &header_label, header_rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     if let Some(rect) = layout.copy_rect {
-        let label = if matches!(st.state, PopupState::Result { copied: true, .. }) { "已复制" } else { "复制" };
-        draw_button(label, rect);
+        let copied = matches!(st.state, PopupState::Result { copied: true, .. });
+        let (fill_c, text_c) = if copied { (t.accent, t.on_accent) }
+            else if st.hover == Hover::Copy { (t.accent_soft_hover, t.accent_text) }
+            else { (t.accent_soft, t.accent_text) };
+        round_rect(mem, &rect, px(7, dpi), fill_c, fill_c);
+        let label = if copied { "已复制" } else { "复制" };
+        draw_text(mem, st.fonts.button, text_c, label, rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    draw_button("×", layout.close_rect);
-    if !layout.source_text.is_empty() {
-        draw_text(mem, st.fonts.source, C_SOURCE, &layout.source_text, RECT { left: pad, top: layout.source_y, right: pad + content_w, bottom: layout.source_y + px(18, dpi) * 4 }, DT_WORDBREAK | DT_NOPREFIX);
+    let close = layout.close_rect;
+    if st.hover == Hover::Close { round_rect(mem, &close, px(7, dpi), t.hover, t.hover); }
+    let close_color = if st.hover == Hover::Close { t.text } else { t.muted };
+    draw_text(mem, st.fonts.button, close_color, "×", close, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if let (Some(box_rect), Some(text_rect)) = (layout.source_rect, layout.source_text_rect) {
+        round_rect(mem, &box_rect, px(8, dpi), t.surface, t.surface);
+        draw_text(mem, st.fonts.source, t.source, &layout.source_text, text_rect, DT_WORDBREAK | DT_NOPREFIX);
     }
-    fill(mem, &RECT { left: pad, top: layout.sep_y, right: st.width - pad, bottom: layout.sep_y + 1 }, C_SEP);
     if !layout.body_text.is_empty() {
-        let (_, body_color, body_font) = body_info(&st.state, &st.fonts);
-        let bottom = layout.footer_y.map(|fy| fy - px(4, dpi)).unwrap_or(h - pad).max(layout.body_y + px(16, dpi));
-        draw_text(mem, body_font, body_color, &layout.body_text, RECT { left: pad, top: layout.body_y, right: pad + content_w, bottom }, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+        let (_, body_color, body_font) = body_info(&st.state, &st.fonts, &t);
+        draw_text(mem, body_font, body_color, &layout.body_text, layout.body_rect, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
     if let (Some(fy), Some((footer_text, is_error))) = (layout.footer_y, &layout.footer) {
-        draw_text(mem, st.fonts.source, if *is_error { C_ERROR } else { C_MUTED }, footer_text, RECT { left: pad, top: fy, right: pad + content_w, bottom: fy + px(18, dpi) }, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        let rect = RECT { left: pad, top: fy, right: pad + (st.width - pad * 2), bottom: fy + px(18, dpi) };
+        draw_text(mem, st.fonts.source, if *is_error { t.error } else { t.muted }, footer_text, rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
-    let border = CreateSolidBrush(COLORREF(C_BORDER));
-    FrameRect(mem, &client, border);
-    let _ = DeleteObject(border);
+    if !st.dwm_round {
+        stroke_round_rect(mem, &RECT { left: 0, top: 0, right: w, bottom: h }, px(10, dpi), t.border);
+    }
     let _ = BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old_bmp);
     let _ = DeleteObject(bmp);
@@ -269,6 +317,11 @@ unsafe fn refresh_window(hwnd: HWND, st: &mut AppState, reposition: bool) {
     st.pos_x = st.pos_x.clamp(min_x, max_x);
     st.pos_y = st.pos_y.clamp(min_y, max_y);
     let _ = SetWindowPos(hwnd, HWND_TOPMOST, st.pos_x, st.pos_y, w, h, SWP_NOACTIVATE);
+    if !st.dwm_round {
+        let radius = px(10, st.dpi);
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+        let _ = SetWindowRgn(hwnd, rgn, true);
+    }
     let _ = InvalidateRect(hwnd, None, true);
 }
 struct WorkerResult { source: String, raw_source: String, outcome: Result<Translation, String>, target: isize, eligible: bool }
@@ -280,6 +333,8 @@ unsafe fn present(state: PopupState) -> Option<(usize, u64, Settings)> {
         let generation = st.generation;
         clear_replace_state(st);
         st.state = state;
+        st.hover = Hover::None;
+        st.tracking_mouse = false;
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
@@ -520,6 +575,9 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let _ = PostMessageW(hwnd, 0, WPARAM(0), LPARAM(0));
     let _ = DestroyMenu(menu);
 }
+fn lparam_point(lparam: LPARAM) -> POINT {
+    POINT { x: (lparam.0 & 0xFFFF) as u16 as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32 }
+}
 enum ClickAction { Close, Copy, Drag }
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == taskbar_created_message() {
@@ -538,9 +596,55 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_SETCURSOR => {
-            let cursor = LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default();
+            let hover = STATE.with(|c| c.borrow().as_ref().is_some_and(|st| st.hover != Hover::None));
+            let cursor = LoadCursorW(HINSTANCE::default(), if hover { IDC_HAND } else { IDC_ARROW }).unwrap_or_default();
             let _ = SetCursor(cursor);
             LRESULT(1)
+        }
+        WM_MOUSEMOVE => {
+            STATE.with(|c| {
+                let mut borrow = c.borrow_mut();
+                let Some(st) = borrow.as_mut() else { return; };
+                if st.state == PopupState::Hidden { return; }
+                let hdc = GetDC(hwnd);
+                let layout = compute_layout(hdc, st);
+                let _ = ReleaseDC(hwnd, hdc);
+                let hover = layout.hover_at(lparam_point(lparam));
+                if hover != st.hover {
+                    st.hover = hover;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                if !st.tracking_mouse {
+                    st.tracking_mouse = true;
+                    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            STATE.with(|c| if let Some(st) = c.borrow_mut().as_mut() {
+                st.tracking_mouse = false;
+                if st.hover != Hover::None {
+                    st.hover = Hover::None;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            if theme::is_theme_change(lparam) {
+                let t = theme::current();
+                let dwm = theme::decorate_popup(hwnd, &t);
+                STATE.with(|c| if let Some(st) = c.borrow_mut().as_mut() {
+                    if st.hwnd == hwnd {
+                        st.theme = t;
+                        st.dwm_round = dwm;
+                        refresh_window(hwnd, st, false);
+                    }
+                });
+            }
+            LRESULT(0)
         }
         WM_HOTKEY => {
             dbg_log(&format!("WM_HOTKEY id={}", wparam.0));
@@ -599,7 +703,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut borrow = cell.borrow_mut();
                 let st = borrow.as_mut()?;
                 if st.state == PopupState::Hidden { return None; }
-                let pt = POINT { x: (lparam.0 & 0xFFFF) as u16 as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
+                let pt = lparam_point(lparam);
                 let hdc = GetDC(hwnd);
                 let layout = compute_layout(hdc, st);
                 let _ = ReleaseDC(hwnd, hdc);
@@ -659,9 +763,9 @@ unsafe fn message_loop() {
 }
 unsafe fn create_popup(settings: Settings, preview_mode: bool, mutex: Option<HANDLE>) -> Result<HWND, String> {
     let instance = GetModuleHandleW(None).unwrap_or_default();
-    let (class_name, title) = (wide("FloatTransPopup"), wide("划词翻译"));
+    let (class_name, title) = (wide_z("FloatTransPopup"), wide_z("划词翻译"));
     let wc = WNDCLASSW {
-        style: WNDCLASS_STYLES(0x0002 | 0x0001), lpfnWndProc: Some(wndproc),
+        style: WNDCLASS_STYLES(0x00020000 | 0x0002 | 0x0001), lpfnWndProc: Some(wndproc),
         hInstance: HINSTANCE::from(instance), hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
         hbrBackground: HBRUSH::default(), lpszClassName: PCWSTR(class_name.as_ptr()), ..Default::default()
     };
@@ -670,10 +774,13 @@ unsafe fn create_popup(settings: Settings, preview_mode: bool, mutex: Option<HAN
         .map_err(|e| format!("无法创建浮窗：{e}"))?;
     let dpi = GetDpiForWindow(hwnd);
     let dpi = if dpi == 0 { 96 } else { dpi };
+    let t = theme::current();
+    let dwm_round = theme::decorate_popup(hwnd, &t);
     STATE.with(|cell| *cell.borrow_mut() = Some(AppState {
         hwnd, settings, state: PopupState::Hidden, generation: 0, dpi, width: px(420, dpi), pos_x: 0, pos_y: 0,
         work: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, fonts: Fonts::create(dpi), tray_added: false,
         preview_mode, replace: ReplacePhase::None, replace_feedback: None, update: UpdateState::Idle, _mutex: mutex,
+        theme: t, hover: Hover::None, tracking_mouse: false, dwm_round,
     }));
     Ok(hwnd)
 }
